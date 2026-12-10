@@ -177,13 +177,24 @@
   }
 
   // --- 4-Pulse Vibration ---
+  function hasAndroidBridge() {
+    return typeof window !== 'undefined' && typeof window.AndroidBridge === 'object' && window.AndroidBridge !== null;
+  }
+
   function supportsVibration() {
-    return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+    return hasAndroidBridge() || (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function');
   }
 
   function triggerFourPulseVibration(feedbackEl) {
     let triggered = false;
-    if (supportsVibration()) {
+    if (hasAndroidBridge() && typeof window.AndroidBridge.vibrateFourPulse === 'function') {
+      try {
+        window.AndroidBridge.vibrateFourPulse();
+        triggered = true;
+      } catch {
+        triggered = false;
+      }
+    } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         triggered = navigator.vibrate(FOUR_PULSE_PATTERN);
       } catch {
@@ -203,7 +214,14 @@
   }
 
   function stopVibration() {
-    if (supportsVibration()) {
+    if (hasAndroidBridge() && typeof window.AndroidBridge.stopVibration === 'function') {
+      try {
+        window.AndroidBridge.stopVibration();
+      } catch {
+        // Ignore
+      }
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         navigator.vibrate(0);
       } catch {
@@ -493,13 +511,25 @@
   }
 
   function showSystemNotification() {
+    if (hasAndroidBridge() && typeof window.AndroidBridge.showNotification === 'function') {
+      try {
+        window.AndroidBridge.showNotification(
+          'Time to hydrate!',
+          'Drink a glass of water. Your next reminder is already running.'
+        );
+        return;
+      } catch {
+        // Fall through to web Notification API
+      }
+    }
+
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
       if (state.activeNotification) {
         state.activeNotification.close();
       }
       const notification = new Notification('Time to hydrate!', {
-        body: 'Drink a glass of water, then tap to restart your timer.',
+        body: 'Drink a glass of water. Your next reminder is already running.',
         icon: './icon.svg',
         tag: 'hydra-water-reminder',
         renotify: true,

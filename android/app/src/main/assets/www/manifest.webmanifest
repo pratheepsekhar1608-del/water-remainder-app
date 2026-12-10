@@ -1,0 +1,17 @@
+{
+  "name": "Hydra — Water Reminder",
+  "short_name": "Hydra",
+  "description": "Lightweight, distraction-free water reminder timer with synthesized chimes and 4-pulse vibration.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f9fc",
+  "theme_color": "#0ea5e9",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
