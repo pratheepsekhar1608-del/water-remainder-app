@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.WaterReminder" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:statusBarColor">#0EA5E9</item>
+        <item name="android:statusBarColor">#F1F7FB</item>
         <item name="android:navigationBarColor">#F1F7FB</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

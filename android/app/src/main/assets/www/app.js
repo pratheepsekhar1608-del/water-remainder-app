@@ -76,9 +76,20 @@
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 
+  function syncNativeTheme(theme) {
+    if (hasAndroidBridge() && typeof window.AndroidBridge.setDarkTheme === 'function') {
+      try {
+        window.AndroidBridge.setDarkTheme(theme === 'dark');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
   function applyTheme(theme) {
     if (theme === 'light' || theme === 'dark') {
       document.documentElement.setAttribute('data-theme', theme);
+      syncNativeTheme(theme);
     }
   }
 
@@ -418,6 +429,8 @@
     const savedTheme = localStorage.getItem(STORAGE_KEYS.theme);
     if (savedTheme === 'light' || savedTheme === 'dark') {
       applyTheme(savedTheme);
+    } else {
+      syncNativeTheme(getPreferredTheme());
     }
 
     const savedInterval = localStorage.getItem(STORAGE_KEYS.interval);

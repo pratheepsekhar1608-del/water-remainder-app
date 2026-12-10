@@ -9,11 +9,13 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -22,6 +24,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
 public class MainActivity extends AppCompatActivity {
@@ -117,6 +121,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AndroidBridge {
+        @JavascriptInterface
+        public void setDarkTheme(final boolean isDark) {
+            runOnUiThread(() -> {
+                int barColor = Color.parseColor(isDark ? "#08111B" : "#F1F7FB");
+                Window window = getWindow();
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
+                if (webView != null) {
+                    webView.setBackgroundColor(barColor);
+                }
+                WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(window, window.getDecorView());
+                controller.setAppearanceLightStatusBars(!isDark);
+                controller.setAppearanceLightNavigationBars(!isDark);
+            });
+        }
+
         @JavascriptInterface
         public void vibrateFourPulse() {
             Vibrator vibrator = getAppVibrator();

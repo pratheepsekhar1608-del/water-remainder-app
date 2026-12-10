@@ -72,13 +72,17 @@ jobs:
           path: dist/WaterReminder.apk
           if-no-files-found: error
 
-      - name: Publish downloadable APK to latest Release
+      - name: Publish downloadable APK to v1.2 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Water Reminder APK (Latest)
+          tag_name: v1.2
+          name: Water Reminder v1.2
           body: |
-            Automated build of **Water Reminder** for Android.
+            ## Water Reminder v1.2
+            - **Full-screen mobile layout:** Expands cleanly edge-to-edge on phones instead of floating in a centered box.
+            - **Fixed Active Hours picker:** Resolved the right-side overflow on the `TO` time selector so both `FROM` and `TO` fit cleanly inside the card.
+            - **Dynamic system bar theming:** Matches Android status and navigation bar colors to your light/dark theme toggle.
+
             Download **WaterReminder.apk** below and install it on your Android device.
           files: dist/WaterReminder.apk
           make_latest: true
