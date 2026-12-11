@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0ea5e9" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Water Reminder" />
+  <meta name="description" content="Lightweight, distraction-free water reminder timer with custom intervals, synthesized chimes, and 4-pulse vibration alerts." />
+  <title>Hydra — Water Reminder</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <section class="card" aria-label="Water Reminder Timer">
+      <header class="card-header">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <path
+                d="M12 2.5C12 2.5 5.5 10.2 5.5 14.8C5.5 18.5 8.4 21.5 12 21.5C15.6 21.5 18.5 18.5 18.5 14.8C18.5 10.2 12 2.5 12 2.5Z"
+                fill="currentColor"
+              />
+            </svg>
+          </span>
+          <div>
+            <h1>Water Reminder</h1>
+            <p class="subtitle" id="statusText">Ready to stay hydrated</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="icon-btn"
+          id="themeToggle"
+          aria-label="Toggle dark or light theme"
+          title="Toggle theme"
+        >
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
+      </header>
+
+      <!-- Countdown Ring & Time Display -->
+      <div class="timer-stage">
+        <div class="ring-wrap">
+          <svg class="progress-ring" viewBox="0 0 220 220" aria-hidden="true">
+            <circle class="ring-track" cx="110" cy="110" r="96"></circle>
+            <circle class="ring-fill" id="progressCircle" cx="110" cy="110" r="96"></circle>
+          </svg>
+          <div class="timer-readout">
+            <span class="timer-label" id="timerStateLabel">NEXT REMINDER</span>
+            <time class="timer-digits" id="timerDisplay" aria-live="polite">15:00</time>
+            <span class="timer-meta" id="nextAtLabel">Every 15 min</span>
+          </div>
+        </div>
+
+        <div class="primary-controls">
+          <button type="button" class="btn btn-primary" id="startPauseBtn">
+            Start
+          </button>
+          <button type="button" class="btn btn-ghost" id="resetBtn">
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <hr class="divider" />
+
+      <!-- Interval Controls -->
+      <div class="control-group">
+        <div class="group-head">
+          <label for="intervalInput" class="group-label">Reminder Interval</label>
+          <span class="unit-hint">minutes</span>
+        </div>
+
+        <div class="interval-row">
+          <div class="presets" role="group" aria-label="Quick interval presets">
+            <button type="button" class="chip" data-minutes="15">15m</button>
+            <button type="button" class="chip" data-minutes="30">30m</button>
+            <button type="button" class="chip" data-minutes="45">45m</button>
+            <button type="button" class="chip" data-minutes="60">60m</button>
+          </div>
+
+          <div class="input-box">
+            <input
+              id="intervalInput"
+              type="number"
+              inputmode="decimal"
+              min="0.1"
+              max="480"
+              step="any"
+              value="15"
+              aria-label="Custom interval in minutes"
+            />
+            <span class="input-suffix">min</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sound & 4-Pulse Vibration Controls -->
+      <div class="control-group">
+        <div class="group-head">
+          <label for="ringtoneSelect" class="group-label">Alert Sound &amp; Haptics</label>
+          <span class="unit-hint" id="vibeBadge">4-pulse ready</span>
+        </div>
+
+        <div class="sound-row">
+          <select id="ringtoneSelect" aria-label="Select alert ringtone">
+            <option value="gentle-chime">Gentle Chime</option>
+            <option value="water-drop">Water Drop</option>
+            <option value="soft-bell">Soft Bell</option>
+            <option value="classic-beep">Classic Beep</option>
+          </select>
+        </div>
+
+        <div class="test-row">
+          <button type="button" class="btn btn-secondary" id="testSoundBtn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            Test Sound
+          </button>
+
+          <button type="button" class="btn btn-secondary" id="testVibrationBtn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="7" y="4" width="10" height="16" rx="2"></rect>
+              <path d="M3 8v8M21 8v8"></path>
+            </svg>
+            Test Vibration
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Hours (Quiet Night Mode) -->
+      <div class="control-group schedule-group">
+        <div class="schedule-header">
+          <div class="schedule-title-wrap">
+            <label for="scheduleToggle" class="group-label">Active Hours</label>
+            <span class="schedule-badge" id="scheduleBadge">8:00 AM – 8:00 PM</span>
+          </div>
+          <label class="switch" aria-label="Enable active hours schedule">
+            <input type="checkbox" id="scheduleToggle" checked />
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div class="schedule-panel" id="schedulePanel">
+          <label class="time-pill" for="activeStartInput">
+            <span class="time-pill-label">From</span>
+            <input type="time" id="activeStartInput" value="08:00" aria-label="Active hours start time" />
+          </label>
+          <span class="time-arrow" aria-hidden="true">→</span>
+          <label class="time-pill" for="activeEndInput">
+            <span class="time-pill-label">To</span>
+            <input type="time" id="activeEndInput" value="20:00" aria-label="Active hours end time" />
+          </label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Hydration Reminder Modal -->
+  <div
+    class="modal-backdrop"
+    id="reminderModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modalTitle"
+    aria-describedby="modalDesc"
+    hidden
+  >
+    <div class="modal-card">
+      <div class="modal-drop" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="32" height="32" fill="none">
+          <path
+            d="M12 2.5C12 2.5 5.5 10.2 5.5 14.8C5.5 18.5 8.4 21.5 12 21.5C15.6 21.5 18.5 18.5 18.5 14.8C18.5 10.2 12 2.5 12 2.5Z"
+            fill="currentColor"
+          />
+        </svg>
+      </div>
+      <h2 id="modalTitle">Time to hydrate!</h2>
+      <p id="modalDesc">Drink a glass of water. Your next reminder is already running.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary btn-block" id="dismissRestartBtn">
+          Dismiss
+        </button>
+        <button type="button" class="btn btn-ghost btn-block" id="replayAlertBtn">
+          Replay Sound &amp; Pulse
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

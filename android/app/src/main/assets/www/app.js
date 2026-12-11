@@ -85,6 +85,9 @@
         // Ignore
       }
     }
+    if (hasIOSBridge()) {
+      postIOSMessage({ action: 'setDarkTheme', isDark: theme === 'dark' });
+    }
   }
 
   function applyTheme(theme) {
@@ -145,6 +148,10 @@
         // Fall through to Web Audio synthesizer
       }
     }
+    if (hasIOSBridge()) {
+      postIOSMessage({ action: 'playRingtone', ringtone: id });
+      return;
+    }
 
     const ctx = ensureAudioContext();
     if (!ctx) return;
@@ -202,6 +209,25 @@
     return typeof window !== 'undefined' && typeof window.AndroidBridge === 'object' && window.AndroidBridge !== null;
   }
 
+  function hasIOSBridge() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+      window.webkit &&
+      window.webkit.messageHandlers &&
+      window.webkit.messageHandlers.iosBridge
+    );
+  }
+
+  function postIOSMessage(payload) {
+    if (!hasIOSBridge()) return false;
+    try {
+      window.webkit.messageHandlers.iosBridge.postMessage(payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function hasNativeScheduler() {
     return (
       hasAndroidBridge() &&
@@ -211,7 +237,7 @@
   }
 
   function supportsVibration() {
-    return hasAndroidBridge() || (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function');
+    return hasAndroidBridge() || hasIOSBridge() || (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function');
   }
 
   function triggerFourPulseVibration(feedbackEl) {
@@ -223,6 +249,8 @@
       } catch {
         triggered = false;
       }
+    } else if (hasIOSBridge()) {
+      triggered = postIOSMessage({ action: 'vibrateFourPulse' });
     } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         triggered = navigator.vibrate(FOUR_PULSE_PATTERN);
@@ -249,6 +277,9 @@
       } catch {
         // Ignore
       }
+    }
+    if (hasIOSBridge()) {
+      postIOSMessage({ action: 'stopVibration' });
     }
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
@@ -426,20 +457,34 @@
 
   // --- Persistence ---
   function syncNativeFromState() {
-    if (!hasNativeScheduler()) return;
-    try {
-      window.AndroidBridge.syncNativeTimer(
-        state.status,
-        Math.round(state.endTime || 0),
-        Math.round(state.intervalMinutes * 60_000),
-        Math.round(state.quietTotalMs || 12 * 3600_000),
-        Boolean(state.activeHoursEnabled),
-        state.activeStart,
-        state.activeEnd,
-        state.ringtone
-      );
-    } catch {
-      // Ignore
+    if (hasNativeScheduler()) {
+      try {
+        window.AndroidBridge.syncNativeTimer(
+          state.status,
+          Math.round(state.endTime || 0),
+          Math.round(state.intervalMinutes * 60_000),
+          Math.round(state.quietTotalMs || 12 * 3600_000),
+          Boolean(state.activeHoursEnabled),
+          state.activeStart,
+          state.activeEnd,
+          state.ringtone
+        );
+      } catch {
+        // Ignore
+      }
+    }
+    if (hasIOSBridge()) {
+      postIOSMessage({
+        action: 'syncNativeTimer',
+        status: state.status,
+        endTimeMs: Math.round(state.endTime || 0),
+        intervalMs: Math.round(state.intervalMinutes * 60_000),
+        quietTotalMs: Math.round(state.quietTotalMs || 12 * 3600_000),
+        activeHoursEnabled: Boolean(state.activeHoursEnabled),
+        activeStart: state.activeStart,
+        activeEnd: state.activeEnd,
+        ringtone: state.ringtone,
+      });
     }
   }
 
@@ -650,6 +695,15 @@
       } catch {
         // Fall through to web Notification API
       }
+    }
+    if (hasIOSBridge()) {
+      postIOSMessage({
+        action: 'showNotification',
+        title: 'Time to hydrate!',
+        body: 'Drink a glass of water. Your next reminder is already running.',
+        ringtone: state.ringtone,
+      });
+      return;
     }
 
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1036,4 +1090,13 @@
   loadPersistedState();
   updateVibrationBadge();
   render();
+
+  if (
+    !hasAndroidBridge() &&
+    !hasIOSBridge() &&
+    'serviceWorker' in navigator &&
+    (location.protocol === 'https:' || location.hostname === 'localhost')
+  ) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 })();

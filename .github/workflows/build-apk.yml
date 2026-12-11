@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & iOS IPA
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
       - name: Sync web assets into Android assets
         run: |
           mkdir -p android/app/src/main/assets/www
-          cp index.html styles.css app.js manifest.webmanifest icon.svg android/app/src/main/assets/www/
+          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png android/app/src/main/assets/www/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -72,19 +72,83 @@ jobs:
           path: dist/WaterReminder.apk
           if-no-files-found: error
 
-      - name: Publish downloadable APK to v1.3 Release
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync web assets into iOS bundle
+        run: |
+          mkdir -p ios/Sources/www
+          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png ios/Sources/www/
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project WaterReminder.xcodeproj \
+            -scheme WaterReminder \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package IPA for iPhone
+        run: |
+          mkdir -p dist/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/WaterReminder.app dist/Payload/
+          cd dist
+          zip -r WaterReminder-iOS.ipa Payload
+          rm -rf Payload
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaterReminder-iOS-IPA
+          path: dist/WaterReminder-iOS.ipa
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-apk, build-ios]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: WaterReminder-APK
+          path: release-assets
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: WaterReminder-iOS-IPA
+          path: release-assets
+
+      - name: Publish downloadable APK & IPA to v1.4 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3
-          name: Water Reminder v1.3
+          tag_name: v1.4
+          name: Water Reminder v1.4
           body: |
-            ## Water Reminder v1.3
-            - **True background & lock-screen reminders:** Native Android `AlarmManager` + `WaterTimerService` foreground service keep the timer running even when the app is minimized, swiped away, or the screen is locked.
-            - **Native lock-screen alerts & audio:** Fires high-priority lock-screen notifications (`VISIBILITY_PUBLIC`), native 4-pulse haptic waveforms, and native synthesized chime audio (`AudioTrack`) without needing the app open.
-            - **Reboot persistence:** Automatically restores active reminder schedules after device restart.
-
-            Download **WaterReminder.apk** below and install it on your Android device.
-          files: dist/WaterReminder.apk
+            ## Water Reminder v1.4
+            - **Android (`WaterReminder.apk`):** Direct install on Android with native background service, exact alarms, lock-screen notifications, 4-pulse vibration, and Active Hours quiet night mode.
+            - **iPhone (`WaterReminder-iOS.ipa`):** Native iOS app bundle with scheduled lock-screen local notifications (`UNUserNotificationCenter`), synthesized WAV chimes, haptics, and Active Hours. *(Requires signing via **AltStore**, **SideStore**, **Sideloadly**, or **Xcode** on iOS because Apple does not allow unsigned `.ipa` installs directly from Safari.)*
+            - **iOS Web App (Zero-tool option):** Open the web app in iPhone Safari and tap **Share → Add to Home Screen** (`apple-touch-icon.png` + offline `sw.js` included).
+          files: |
+            release-assets/WaterReminder.apk
+            release-assets/WaterReminder-iOS.ipa
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

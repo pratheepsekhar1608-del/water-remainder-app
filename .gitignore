@@ -10,6 +10,8 @@ android/captures/
 android/local.properties
 *.apk
 *.aab
+*.ipa
+ios/build/
 
 # OS & Editor files
 .DS_Store
