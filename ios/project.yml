@@ -17,8 +17,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hydra.waterreminder
-        MARKETING_VERSION: "1.4"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.5"
+        CURRENT_PROJECT_VERSION: "5"
         INFOPLIST_FILE: Sources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"

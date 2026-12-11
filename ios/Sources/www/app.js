@@ -678,13 +678,37 @@
   }
 
   // --- Notifications ---
-  function maybeRequestNotificationPermission() {
+  function getTauriNotificationApi() {
+    if (
+      typeof window !== 'undefined' &&
+      window.__TAURI__ &&
+      window.__TAURI__.notification
+    ) {
+      return window.__TAURI__.notification;
+    }
+    return null;
+  }
+
+  async function maybeRequestNotificationPermission() {
+    const tauriNotif = getTauriNotificationApi();
+    if (tauriNotif) {
+      try {
+        const granted = await tauriNotif.isPermissionGranted();
+        if (!granted) {
+          await tauriNotif.requestPermission();
+        }
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
     if ('Notification' in window && Notification.permission === 'default') {
       Notification.requestPermission().catch(() => {});
     }
   }
 
-  function showSystemNotification() {
+  async function showSystemNotification() {
     if (hasAndroidBridge() && typeof window.AndroidBridge.showNotification === 'function') {
       try {
         window.AndroidBridge.showNotification(
@@ -704,6 +728,25 @@
         ringtone: state.ringtone,
       });
       return;
+    }
+
+    const tauriNotif = getTauriNotificationApi();
+    if (tauriNotif) {
+      try {
+        let granted = await tauriNotif.isPermissionGranted();
+        if (!granted) {
+          granted = (await tauriNotif.requestPermission()) === 'granted';
+        }
+        if (granted) {
+          tauriNotif.sendNotification({
+            title: 'Time to hydrate!',
+            body: 'Drink a glass of water. Your next reminder is already running.',
+          });
+        }
+        return;
+      } catch {
+        // Fall through to web Notification API
+      }
     }
 
     if (!('Notification' in window) || Notification.permission !== 'granted') return;

@@ -1,4 +1,4 @@
-name: Build Android APK & iOS IPA
+name: Build Multi-Platform Releases
 
 on:
   push:
@@ -32,7 +32,6 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDK_MANAGER=$(command -v sdkmanager || find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)
-          echo "Using sdkmanager: $SDK_MANAGER (SDK_ROOT=$SDK_ROOT)"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
           "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
@@ -47,18 +46,7 @@ jobs:
         run: |
           set -o pipefail
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          gradle assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee ../gradle-build.log
-
-      - name: Upload failure log on error
-        if: failure()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-log
-          name: Build Diagnostic Log
-          prerelease: true
-          files: gradle-build.log
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          gradle assembleDebug --no-daemon --stacktrace --console=plain
 
       - name: Prepare APK artifact
         run: |
@@ -119,36 +107,116 @@ jobs:
           path: dist/WaterReminder-iOS.ipa
           if-no-files-found: error
 
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            artifact_name: WaterReminder-Windows
+          - platform: ubuntu-22.04
+            artifact_name: WaterReminder-Linux
+          - platform: macos-latest
+            artifact_name: WaterReminder-macOS
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux WebKit dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./desktop/src-tauri -> target"
+
+      - name: Sync web assets & install Tauri CLI
+        shell: bash
+        run: |
+          mkdir -p desktop/dist
+          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png desktop/dist/
+          cd desktop
+          npm install
+          npx tauri icon ../ios/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Build Windows installer & portable EXE
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          cd desktop
+          npx tauri build --bundles nsis
+          mkdir -p ../dist-desktop
+          cp src-tauri/target/release/bundle/nsis/*.exe ../dist-desktop/WaterReminder-Windows-Setup.exe
+          cp src-tauri/target/release/water-reminder.exe ../dist-desktop/WaterReminder-Windows-Portable.exe
+
+      - name: Build Linux AppImage & DEB
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          NO_STRIP: "true"
+        run: |
+          cd desktop
+          npx tauri build --bundles deb,appimage
+          mkdir -p ../dist-desktop
+          cp src-tauri/target/release/bundle/appimage/*.AppImage ../dist-desktop/WaterReminder-Linux.AppImage
+          cp src-tauri/target/release/bundle/deb/*.deb ../dist-desktop/WaterReminder-Linux.deb
+
+      - name: Build macOS Universal DMG
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          cd desktop
+          npx tauri build --target universal-apple-darwin --bundles dmg
+          mkdir -p ../dist-desktop
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg ../dist-desktop/WaterReminder-macOS.dmg
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist-desktop/*
+          if-no-files-found: error
+
   publish-release:
-    needs: [build-apk, build-ios]
+    needs: [build-apk, build-ios, build-desktop]
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Android APK artifact
+      - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
-          name: WaterReminder-APK
           path: release-assets
+          merge-multiple: true
 
-      - name: Download iOS IPA artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: WaterReminder-iOS-IPA
-          path: release-assets
-
-      - name: Publish downloadable APK & IPA to v1.4 Release
+      - name: Publish downloadable v1.5 Release for all platforms
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4
-          name: Water Reminder v1.4
+          tag_name: v1.5
+          name: Water Reminder v1.5
           body: |
-            ## Water Reminder v1.4
-            - **Android (`WaterReminder.apk`):** Direct install on Android with native background service, exact alarms, lock-screen notifications, 4-pulse vibration, and Active Hours quiet night mode.
-            - **iPhone (`WaterReminder-iOS.ipa`):** Native iOS app bundle with scheduled lock-screen local notifications (`UNUserNotificationCenter`), synthesized WAV chimes, haptics, and Active Hours. *(Requires signing via **AltStore**, **SideStore**, **Sideloadly**, or **Xcode** on iOS because Apple does not allow unsigned `.ipa` installs directly from Safari.)*
-            - **iOS Web App (Zero-tool option):** Open the web app in iPhone Safari and tap **Share → Add to Home Screen** (`apple-touch-icon.png` + offline `sw.js` included).
-          files: |
-            release-assets/WaterReminder.apk
-            release-assets/WaterReminder-iOS.ipa
+            ## Water Reminder v1.5 (All Platforms)
+            - **Windows:** `WaterReminder-Windows-Setup.exe` (installer) or `WaterReminder-Windows-Portable.exe` (run directly, no install needed)
+            - **macOS (Apple Silicon & Intel):** `WaterReminder-macOS.dmg`
+            - **Linux:** `WaterReminder-Linux.AppImage` (universal) or `WaterReminder-Linux.deb` (Ubuntu/Debian)
+            - **Android:** `WaterReminder.apk` (with native background service & lock-screen notifications)
+            - **iPhone:** `WaterReminder-iOS.ipa` (sideload via AltStore / SideStore / Sideloadly / Xcode, or add to Home Screen from Safari)
+          files: release-assets/*
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
