@@ -2,19 +2,14 @@ package com.hydra.waterreminder;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.os.VibratorManager;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -28,20 +23,28 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONObject;
+
 public class MainActivity extends AppCompatActivity {
-    private static final String CHANNEL_ID = "hydra_water_reminders";
-    private static final int NOTIFICATION_ID = 1001;
     private static final int REQUEST_POST_NOTIFICATIONS = 2001;
-    private static final long[] FOUR_PULSE_PATTERN = new long[]{0, 250, 120, 250, 120, 250, 120, 250};
 
     private WebView webView;
+    private boolean webViewReady = false;
+
+    private final BroadcastReceiver timerUpdateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            boolean didAlert = intent != null && intent.getBooleanExtra(TimerScheduler.EXTRA_DID_ALERT, false);
+            pushNativeStateToWeb(didAlert);
+        }
+    };
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        createNotificationChannel();
+        TimerScheduler.ensureChannels(this);
         requestNotificationPermissionIfNeeded();
 
         webView = new WebView(this);
@@ -63,10 +66,44 @@ public class MainActivity extends AppCompatActivity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                webViewReady = true;
+                pushNativeStateToWeb(false);
+            }
         });
 
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        IntentFilter filter = new IntentFilter(TimerScheduler.ACTION_STATE_UPDATED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(timerUpdateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(timerUpdateReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webViewReady) {
+            pushNativeStateToWeb(false);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        try {
+            unregisterReceiver(timerUpdateReceiver);
+        } catch (IllegalArgumentException ignored) {
+        }
+        super.onStop();
     }
 
     @Override
@@ -86,21 +123,12 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Water Reminders",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("Periodic hydration reminder notifications");
-            // Disable default 2-pulse channel vibration so AndroidBridge delivers the exact 4-pulse pattern
-            channel.enableVibration(false);
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) {
-                manager.createNotificationChannel(channel);
-            }
-        }
+    private void pushNativeStateToWeb(final boolean didAlert) {
+        if (webView == null || !webViewReady) return;
+        final String jsonLiteral = JSONObject.quote(TimerPrefs.load(this).toJson());
+        final String js = "if (typeof window.onNativeTimerUpdate === 'function') { window.onNativeTimerUpdate("
+                + jsonLiteral + ", " + didAlert + "); }";
+        webView.post(() -> webView.evaluateJavascript(js, null));
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -109,15 +137,6 @@ public class MainActivity extends AppCompatActivity {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_POST_NOTIFICATIONS);
             }
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    private Vibrator getAppVibrator() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-            return vm != null ? vm.getDefaultVibrator() : null;
-        }
-        return (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
     }
 
     private class AndroidBridge {
@@ -139,54 +158,53 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void syncNativeTimer(
+                String status,
+                double endTimeMs,
+                double intervalMs,
+                double quietTotalMs,
+                boolean activeHoursEnabled,
+                String activeStart,
+                String activeEnd,
+                String ringtone
+        ) {
+            TimerPrefs.State state = new TimerPrefs.State();
+            state.status = status != null ? status : TimerPrefs.STATUS_IDLE;
+            state.endTimeMs = Math.max(0L, Math.round(endTimeMs));
+            state.intervalMs = Math.max(6_000L, Math.round(intervalMs));
+            state.quietTotalMs = Math.max(60_000L, Math.round(quietTotalMs));
+            state.activeHoursEnabled = activeHoursEnabled;
+            state.activeStart = TimerPrefs.sanitizeTime(activeStart, "08:00");
+            state.activeEnd = TimerPrefs.sanitizeTime(activeEnd, "20:00");
+            state.ringtone = ringtone != null ? ringtone : "gentle-chime";
+
+            TimerPrefs.save(MainActivity.this, state);
+            TimerScheduler.startOrUpdateService(MainActivity.this, state);
+        }
+
+        @JavascriptInterface
+        public String getNativeStateJson() {
+            return TimerPrefs.load(MainActivity.this).toJson();
+        }
+
+        @JavascriptInterface
+        public void playRingtone(String ringtoneId) {
+            SoundSynthesizer.playRingtoneAsync(ringtoneId);
+        }
+
+        @JavascriptInterface
         public void vibrateFourPulse() {
-            Vibrator vibrator = getAppVibrator();
-            if (vibrator == null || !vibrator.hasVibrator()) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createWaveform(FOUR_PULSE_PATTERN, -1));
-            } else {
-                vibrator.vibrate(FOUR_PULSE_PATTERN, -1);
-            }
+            TimerScheduler.vibrateFourPulse(MainActivity.this);
         }
 
         @JavascriptInterface
         public void stopVibration() {
-            Vibrator vibrator = getAppVibrator();
-            if (vibrator != null) {
-                vibrator.cancel();
-            }
+            TimerScheduler.stopVibration(MainActivity.this);
         }
 
         @JavascriptInterface
         public void showNotification(String title, String body) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                return;
-            }
-
-            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return;
-
-            Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
-            launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            PendingIntent pendingIntent = PendingIntent.getActivity(
-                    MainActivity.this,
-                    0,
-                    launchIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
-
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(MainActivity.this, CHANNEL_ID)
-                    : new Notification.Builder(MainActivity.this);
-
-            builder.setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setContentIntent(pendingIntent)
-                    .setAutoCancel(true);
-
-            manager.notify(NOTIFICATION_ID, builder.build());
+            TimerScheduler.showAlertNotification(MainActivity.this, title, body);
         }
     }
 }

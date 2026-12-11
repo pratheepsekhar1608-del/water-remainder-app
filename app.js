@@ -61,6 +61,7 @@
     quietTotalMs: 12 * 3600_000,
     tickHandle: null,
     modalAutoHideHandle: null,
+    lastNativePollMs: 0,
     audioCtx: null,
     activeNotification: null,
   };
@@ -136,6 +137,15 @@
   }
 
   function playRingtone(id) {
+    if (hasAndroidBridge() && typeof window.AndroidBridge.playRingtone === 'function') {
+      try {
+        window.AndroidBridge.playRingtone(id);
+        return;
+      } catch {
+        // Fall through to Web Audio synthesizer
+      }
+    }
+
     const ctx = ensureAudioContext();
     if (!ctx) return;
 
@@ -190,6 +200,14 @@
   // --- 4-Pulse Vibration ---
   function hasAndroidBridge() {
     return typeof window !== 'undefined' && typeof window.AndroidBridge === 'object' && window.AndroidBridge !== null;
+  }
+
+  function hasNativeScheduler() {
+    return (
+      hasAndroidBridge() &&
+      typeof window.AndroidBridge.syncNativeTimer === 'function' &&
+      typeof window.AndroidBridge.getNativeStateJson === 'function'
+    );
   }
 
   function supportsVibration() {
@@ -407,15 +425,36 @@
   }
 
   // --- Persistence ---
-  function saveSettings() {
+  function syncNativeFromState() {
+    if (!hasNativeScheduler()) return;
+    try {
+      window.AndroidBridge.syncNativeTimer(
+        state.status,
+        Math.round(state.endTime || 0),
+        Math.round(state.intervalMinutes * 60_000),
+        Math.round(state.quietTotalMs || 12 * 3600_000),
+        Boolean(state.activeHoursEnabled),
+        state.activeStart,
+        state.activeEnd,
+        state.ringtone
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  function saveSettings(syncNative = true) {
     localStorage.setItem(STORAGE_KEYS.interval, String(state.intervalMinutes));
     localStorage.setItem(STORAGE_KEYS.ringtone, state.ringtone);
     localStorage.setItem(STORAGE_KEYS.activeHoursEnabled, String(state.activeHoursEnabled));
     localStorage.setItem(STORAGE_KEYS.activeStart, state.activeStart);
     localStorage.setItem(STORAGE_KEYS.activeEnd, state.activeEnd);
+    if (syncNative) {
+      syncNativeFromState();
+    }
   }
 
-  function saveRuntime() {
+  function saveRuntime(syncNative = true) {
     const payload = {
       status: state.status,
       endTime: state.endTime,
@@ -423,6 +462,66 @@
       quietTotalMs: state.quietTotalMs,
     };
     localStorage.setItem(STORAGE_KEYS.runtime, JSON.stringify(payload));
+    if (syncNative) {
+      syncNativeFromState();
+    }
+  }
+
+  function applyNativeState(rawJson, didAlert = false) {
+    if (!rawJson) return false;
+    try {
+      const nativeState = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+      if (!nativeState || !nativeState.status) return false;
+
+      if (typeof nativeState.intervalMs === 'number' && nativeState.intervalMs >= 6_000) {
+        state.intervalMinutes = clampInterval(nativeState.intervalMs / 60_000);
+        el.intervalInput.value = formatMinutesLabel(state.intervalMinutes);
+      }
+      if (
+        nativeState.ringtone &&
+        Array.from(el.ringtoneSelect.options).some((opt) => opt.value === nativeState.ringtone)
+      ) {
+        state.ringtone = nativeState.ringtone;
+        el.ringtoneSelect.value = state.ringtone;
+      }
+      if (typeof nativeState.activeHoursEnabled === 'boolean') {
+        state.activeHoursEnabled = nativeState.activeHoursEnabled;
+      }
+      if (isValidTimeString(nativeState.activeStart)) {
+        state.activeStart = nativeState.activeStart;
+        el.activeStartInput.value = state.activeStart;
+      }
+      if (isValidTimeString(nativeState.activeEnd)) {
+        state.activeEnd = nativeState.activeEnd;
+        el.activeEndInput.value = state.activeEnd;
+      }
+      if (typeof nativeState.quietTotalMs === 'number' && nativeState.quietTotalMs > 0) {
+        state.quietTotalMs = nativeState.quietTotalMs;
+      }
+
+      const now = Date.now();
+      state.status = nativeState.status;
+      if (nativeState.status === 'running' || nativeState.status === 'quiet') {
+        state.endTime = typeof nativeState.endTimeMs === 'number' ? nativeState.endTimeMs : 0;
+        state.remainingMs = Math.max(0, state.endTime - now);
+        startTicking();
+      } else {
+        stopTicking();
+        state.endTime = null;
+        state.remainingMs = state.intervalMinutes * 60_000;
+      }
+
+      saveSettings(false);
+      saveRuntime(false);
+      render();
+
+      if (didAlert && state.status === 'running' && state.endTime) {
+        showReminderPopupOnly(state.endTime, state.intervalMinutes * 60_000);
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function loadPersistedState() {
@@ -466,6 +565,20 @@
     el.activeStartInput.value = state.activeStart;
     el.activeEndInput.value = state.activeEnd;
 
+    // On Android, adopt the native background service's live state if already active/paused
+    if (hasNativeScheduler()) {
+      try {
+        const nativeRaw = window.AndroidBridge.getNativeStateJson();
+        const parsed = nativeRaw ? JSON.parse(nativeRaw) : null;
+        if (parsed && parsed.status && parsed.status !== 'idle') {
+          applyNativeState(parsed, false);
+          return;
+        }
+      } catch {
+        // Fall through to localStorage restore
+      }
+    }
+
     // Restore active, quiet, or paused countdown if present
     state.remainingMs = state.intervalMinutes * 60_000;
     const rawRuntime = localStorage.getItem(STORAGE_KEYS.runtime);
@@ -484,6 +597,7 @@
             state.endTime = runtime.endTime;
             state.remainingMs = left;
             startTicking();
+            syncNativeFromState();
           } else {
             triggerReminderAlert();
           }
@@ -492,6 +606,7 @@
             state.status = 'running';
             state.endTime = now + state.remainingMs;
             startTicking();
+            syncNativeFromState();
           } else if (runtime.endTime > now) {
             state.status = 'quiet';
             state.endTime = runtime.endTime;
@@ -501,6 +616,7 @@
                 ? runtime.quietTotalMs
                 : getQuietSpanMs(runtime.endTime);
             startTicking();
+            syncNativeFromState();
           } else if (isTimestampWithinActiveHours(now)) {
             triggerReminderAlert();
           } else {
@@ -603,6 +719,19 @@
 
       const remaining = state.endTime - now;
       if (remaining <= 0) {
+        if (hasNativeScheduler()) {
+          state.remainingMs = 0;
+          if (now - state.lastNativePollMs >= 1000) {
+            state.lastNativePollMs = now;
+            try {
+              applyNativeState(window.AndroidBridge.getNativeStateJson(), false);
+            } catch {
+              // Wait for native broadcast
+            }
+          }
+          render();
+          return;
+        }
         if (isTimestampWithinActiveHours(now)) {
           triggerReminderAlert();
         } else {
@@ -626,6 +755,18 @@
     const remaining = state.endTime - now;
     if (remaining <= 0) {
       state.remainingMs = 0;
+      if (hasNativeScheduler()) {
+        if (now - state.lastNativePollMs >= 1000) {
+          state.lastNativePollMs = now;
+          try {
+            applyNativeState(window.AndroidBridge.getNativeStateJson(), false);
+          } catch {
+            // Wait for native broadcast
+          }
+        }
+        render();
+        return;
+      }
       triggerReminderAlert();
       return;
     }
@@ -693,6 +834,19 @@
     render();
   }
 
+  function showReminderPopupOnly(nextEndMs, intervalMs) {
+    el.modalDesc.textContent = `Drink a glass of water. Next reminder at ${formatClockTime(nextEndMs)}.`;
+    el.reminderModal.hidden = false;
+    el.dismissRestartBtn.focus();
+
+    clearModalAutoHide();
+    const autoHideMs = Math.min(15_000, Math.max(4_000, intervalMs * 0.75));
+    state.modalAutoHideHandle = window.setTimeout(() => {
+      el.reminderModal.hidden = true;
+      state.modalAutoHideHandle = null;
+    }, autoHideMs);
+  }
+
   function triggerReminderAlert() {
     const now = Date.now();
     if (state.activeHoursEnabled && !isTimestampWithinActiveHours(now)) {
@@ -714,21 +868,11 @@
     startTicking();
     render();
 
-    el.modalDesc.textContent = `Drink a glass of water. Next reminder at ${formatClockTime(nextEnd)}.`;
-    el.reminderModal.hidden = false;
-    el.dismissRestartBtn.focus();
+    showReminderPopupOnly(nextEnd, intervalMs);
 
     playRingtone(state.ringtone);
     triggerFourPulseVibration(el.reminderModal.querySelector('.modal-card'));
     showSystemNotification();
-
-    // Auto-close modal so the live countdown remains visible if untouched
-    clearModalAutoHide();
-    const autoHideMs = Math.min(15_000, Math.max(4_000, intervalMs * 0.75));
-    state.modalAutoHideHandle = window.setTimeout(() => {
-      el.reminderModal.hidden = true;
-      state.modalAutoHideHandle = null;
-    }, autoHideMs);
   }
 
   function setIntervalMinutes(newMinutes) {
@@ -859,7 +1003,19 @@
     }, autoHideMs);
   });
 
+  window.onNativeTimerUpdate = (jsonStr, didAlert) => {
+    applyNativeState(jsonStr, Boolean(didAlert));
+  };
+
   function handleWakeUp() {
+    if (hasNativeScheduler()) {
+      try {
+        applyNativeState(window.AndroidBridge.getNativeStateJson(), false);
+        return;
+      } catch {
+        // Fall back to local tick
+      }
+    }
     if (state.status === 'running' || state.status === 'quiet') {
       tick();
     } else {

@@ -72,16 +72,16 @@ jobs:
           path: dist/WaterReminder.apk
           if-no-files-found: error
 
-      - name: Publish downloadable APK to v1.2 Release
+      - name: Publish downloadable APK to v1.3 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2
-          name: Water Reminder v1.2
+          tag_name: v1.3
+          name: Water Reminder v1.3
           body: |
-            ## Water Reminder v1.2
-            - **Full-screen mobile layout:** Expands cleanly edge-to-edge on phones instead of floating in a centered box.
-            - **Fixed Active Hours picker:** Resolved the right-side overflow on the `TO` time selector so both `FROM` and `TO` fit cleanly inside the card.
-            - **Dynamic system bar theming:** Matches Android status and navigation bar colors to your light/dark theme toggle.
+            ## Water Reminder v1.3
+            - **True background & lock-screen reminders:** Native Android `AlarmManager` + `WaterTimerService` foreground service keep the timer running even when the app is minimized, swiped away, or the screen is locked.
+            - **Native lock-screen alerts & audio:** Fires high-priority lock-screen notifications (`VISIBILITY_PUBLIC`), native 4-pulse haptic waveforms, and native synthesized chime audio (`AudioTrack`) without needing the app open.
+            - **Reboot persistence:** Automatically restores active reminder schedules after device restart.
 
             Download **WaterReminder.apk** below and install it on your Android device.
           files: dist/WaterReminder.apk
