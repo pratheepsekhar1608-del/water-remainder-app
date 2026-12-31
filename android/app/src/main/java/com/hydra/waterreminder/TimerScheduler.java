@@ -43,7 +43,7 @@ public final class TimerScheduler {
 
         NotificationChannel alertChannel = new NotificationChannel(
                 ALERT_CHANNEL_ID,
-                "Sip Timer Reminders",
+                "Water Timer Reminders",
                 NotificationManager.IMPORTANCE_HIGH
         );
         alertChannel.setDescription("Hydration reminder notifications shown even when locked");
@@ -160,7 +160,7 @@ public final class TimerScheduler {
         String timeLabel = state.endTimeMs > 0L
                 ? DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(state.endTimeMs))
                 : "";
-        String title = isQuiet ? "Quiet hours active" : "Sip Timer running";
+        String title = isQuiet ? "Quiet hours active" : "Water Timer running";
         String text = timeLabel.isEmpty()
                 ? "Hydration schedule active"
                 : (isQuiet ? "Night mode • Resumes at " + timeLabel : "Next hydration reminder at " + timeLabel);

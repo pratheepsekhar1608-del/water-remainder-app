@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.widget.FrameLayout;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -37,6 +38,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final String APP_URL = "https://" + APP_HOST + "/assets/www/index.html";
 
+    private FrameLayout rootContainer;
     private WebView webView;
     private boolean webViewReady = false;
     private boolean isDarkTheme = true;
@@ -60,11 +62,16 @@ public class MainActivity extends AppCompatActivity {
         TimerScheduler.ensureChannels(this);
         requestNotificationPermissionIfNeeded();
 
+        rootContainer = new FrameLayout(this);
         webView = new WebView(this);
-        setContentView(webView);
+        rootContainer.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(rootContainer);
         applySystemBarColors(isDarkTheme);
 
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (v, windowInsets) -> {
             Insets insets = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
@@ -207,6 +214,9 @@ public class MainActivity extends AppCompatActivity {
                     WindowCompat.getInsetsController(window, window.getDecorView());
             controller.setAppearanceLightStatusBars(!isDark);
             controller.setAppearanceLightNavigationBars(!isDark);
+        }
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(barColor);
         }
         if (webView != null) {
             webView.setBackgroundColor(barColor);

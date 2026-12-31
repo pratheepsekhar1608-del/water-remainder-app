@@ -218,12 +218,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: Sip Timer ${{ steps.version.outputs.tag }}
+          name: Water Timer ${{ steps.version.outputs.tag }}
           body: |
-            ## Sip Timer ${{ steps.version.outputs.tag }} (Bug-Fix & Polish Update)
-            - **Fixed Active Hours Focus Box:** Removed the overlapping cyan focus outline over the `UNTIL` label and moved focus styling cleanly to the `.time-field` container.
-            - **Cross-Platform Reliability:** Fixed Android foreground-service startup safety, clock/timezone changes, pause/resume remaining time, `WebView` lifecycle & edge-to-edge insets, iOS retain cycle, quiet-window scheduling, audio session cleanup, notification deduplication, and Tauri CSP hardening.
-            - **PWA & Accessibility:** Added opaque `icon-192.png`/`icon-512.png` icons, offline service worker fallback, modal focus trap & Escape handling, contrast improvements, and reduced-motion support.
+            ## Water Timer ${{ steps.version.outputs.tag }}
+            - Renamed app from **Sip Timer** to **Water Timer**.
+            - Fixed Android status bar & navigation bar overlap by applying `WindowInsets` padding to a native container around the `WebView`, with cleaner top header spacing.
             - **iOS Note:** `WaterReminder-iOS.ipa` is unsigned — sideload via AltStore, Sideloadly, or Xcode signing with your Apple ID.
           files: release-assets/*
           fail_on_unmatched_files: true

@@ -659,7 +659,7 @@
     for (var i = 0; i < chips.length; i++) {
       chips[i].setAttribute('aria-pressed', String(+chips[i].dataset.m === S.interval));
     }
-    document.title = S.status === 'running' ? text + ' · Sip Timer' : 'Sip Timer';
+    document.title = S.status === 'running' ? text + ' · Water Timer' : 'Water Timer';
     renderWin();
   }
 

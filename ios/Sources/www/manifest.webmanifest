@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Sip Timer",
-  "short_name": "Sip Timer",
+  "name": "Water Timer",
+  "short_name": "Water Timer",
   "description": "Lightweight, distraction-free water reminder timer with synthesized chimes, 4-pulse vibration, and active hours.",
   "start_url": "./index.html",
   "scope": "./",

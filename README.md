@@ -1,4 +1,4 @@
-# Sip Timer
+# Water Timer
 
 A lightweight, distraction-free hydration reminder app for **Web/PWA, Android, iOS, Windows, macOS, and Linux** featuring customizable intervals, active-hours quiet scheduling, built-in synthesized chimes, and a distinct **4-pulse vibration alert**.
 
