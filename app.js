@@ -649,7 +649,7 @@
     $('timeWrap').classList.toggle('is-long', text.length > 5);
     $('prog').style.strokeDashoffset = String(CIRC * (1 - Math.min(1, r / ringSpan)));
     $('prog').setAttribute('stroke-dasharray', CIRC.toFixed(2));
-    var labels = { idle: 'Ready', running: 'Running', paused: 'Paused' };
+    var labels = { idle: 'Ready', running: 'Timer running', paused: 'Paused' };
     $('status').textContent = S.status === 'running' && S.waiting ? 'Quiet hours' : labels[S.status];
     $('go').textContent = S.status === 'running' ? 'Pause' : (S.status === 'paused' ? 'Resume' : 'Start');
     $('sub').textContent = S.status === 'running'
@@ -939,6 +939,27 @@
   $('winOn').addEventListener('click', function () { S.win.on = !S.win.on; applyWin(); });
   $('from').addEventListener('change', winChange);
   $('to').addEventListener('change', winChange);
+
+  var THEME_KEY = 'water-timer-theme';
+  function applySavedTheme() {
+    try {
+      var saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'dark' || saved === 'light') {
+        document.documentElement.setAttribute('data-theme', saved);
+      }
+    } catch (e) {}
+  }
+  applySavedTheme();
+  if ($('themeToggle')) {
+    $('themeToggle').addEventListener('click', function () {
+      var cur = document.documentElement.getAttribute('data-theme');
+      var isDark = cur === 'dark' || (!cur && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var next = isDark ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+      syncNativeTheme();
+    });
+  }
 
   syncNativeTheme();
   restore();

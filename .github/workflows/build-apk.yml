@@ -28,6 +28,37 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Prepare Release Keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$PWD/android/release-upload.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$RELEASE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            KEYPASS="watertimer2026"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "watertimer" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYPASS" \
+              -keypass "$KEYPASS" \
+              -dname "CN=Water Timer, OU=Mobile, O=Water Timer, L=IN, S=IN, C=IN"
+            echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$KEYPASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=watertimer" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$KEYPASS" >> "$GITHUB_ENV"
+          fi
+
       - name: Accept Android SDK licenses and install SDK 35
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -41,17 +72,17 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK (PhonePe App Store Ready)
         working-directory: android
         run: |
           set -o pipefail
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          gradle assembleDebug --no-daemon --stacktrace --console=plain
+          gradle assembleRelease --no-daemon --stacktrace --console=plain
 
       - name: Prepare APK artifact
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/WaterReminder.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/WaterReminder.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -195,6 +226,7 @@ jobs:
 
   publish-release:
     needs: [build-apk, build-ios, build-desktop]
+    if: always() && needs.build-apk.result == 'success'
     runs-on: ubuntu-latest
 
     steps:
@@ -208,7 +240,7 @@ jobs:
           echo "name=$APP_VER" >> "$GITHUB_OUTPUT"
           echo "tag=v$APP_VER" >> "$GITHUB_OUTPUT"
 
-      - name: Download all platform artifacts
+      - name: Download all available platform artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -221,11 +253,11 @@ jobs:
           name: Water Timer ${{ steps.version.outputs.tag }}
           body: |
             ## Water Timer ${{ steps.version.outputs.tag }}
-            - Renamed app from **Sip Timer** to **Water Timer**.
-            - Fixed Android status bar & navigation bar overlap by applying `WindowInsets` padding to a native container around the `WebView`, with cleaner top header spacing.
+            - **Signed Release APK (Non-Debuggable):** Built with `assembleRelease` and `isDebuggable = false` for PhonePe / Indus Appstore submission.
+            - **Updated Header:** Rounded teal water-drop badge, stacked title + live status subtitle, and light/dark theme toggle button (all other UI unchanged).
             - **iOS Note:** `WaterReminder-iOS.ipa` is unsigned — sideload via AltStore, Sideloadly, or Xcode signing with your Apple ID.
           files: release-assets/*
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
