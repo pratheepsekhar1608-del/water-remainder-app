@@ -204,15 +204,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish downloadable v1.6 Release for all platforms
+      - name: Publish downloadable v1.7 Release for all platforms
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.6
-          name: Water Reminder v1.6
+          tag_name: v1.7
+          name: Sip Timer v1.7
           body: |
-            ## Water Reminder v1.6 (Audio Fix + All Platforms)
-            - **Fixed Android & Mobile Sound Playback:** Replaced `AudioTrack.MODE_STATIC` with wake-locked `MediaPlayer` `.wav` playback, boosted synthesized chime amplitude, added automatic audible stream selection (`USAGE_ALARM` / `USAGE_MEDIA`) + system ringtone fallback, and switched iOS playback to `.playback` session.
-            - **Windows / macOS / Linux / Android / iPhone:** Updated installers and mobile packages with louder, clearer chimes.
+            ## Sip Timer v1.7 (UI Update)
+            - **New Sip Timer UI:** Calming teal rounded aesthetic, 24-hour active hours timeline bar with live current-time marker, clean circular progress dial, and crisp light/dark themes.
+            - **Device-Optimized Layout:** Full-screen edge-to-edge layout on mobile phones (Android & iOS with safe-area insets and synced system bars), responsive compact layout on small screens (`<= 375px`), and single-screen card layout on desktop (`460×800`).
+            - **All Platforms:** Includes Android APK (background alarms + lock-screen notifications + MediaPlayer audio), iOS IPA, Windows (Setup & Portable EXE), macOS Universal DMG, and Linux (AppImage & DEB).
           files: release-assets/*
           make_latest: true
         env:

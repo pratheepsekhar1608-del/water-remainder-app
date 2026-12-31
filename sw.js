@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hydra-water-reminder-v1.4';
+const CACHE_NAME = 'sip-timer-v1.7';
 const ASSETS = [
   './',
   './index.html',

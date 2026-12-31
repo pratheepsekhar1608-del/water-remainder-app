@@ -111,8 +111,8 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
 
     private func applyBackgroundColor() {
         let bg = isDarkMode
-            ? UIColor(red: 8.0 / 255.0, green: 17.0 / 255.0, blue: 27.0 / 255.0, alpha: 1.0)
-            : UIColor(red: 241.0 / 255.0, green: 247.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
+            ? UIColor(red: 15.0 / 255.0, green: 40.0 / 255.0, blue: 48.0 / 255.0, alpha: 1.0)
+            : UIColor.white
         view.backgroundColor = bg
         webView?.backgroundColor = bg
         webView?.scrollView.backgroundColor = bg

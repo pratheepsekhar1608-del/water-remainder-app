@@ -143,7 +143,7 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void setDarkTheme(final boolean isDark) {
             runOnUiThread(() -> {
-                int barColor = Color.parseColor(isDark ? "#08111B" : "#F1F7FB");
+                int barColor = Color.parseColor(isDark ? "#0F2830" : "#FFFFFF");
                 Window window = getWindow();
                 window.setStatusBarColor(barColor);
                 window.setNavigationBarColor(barColor);
