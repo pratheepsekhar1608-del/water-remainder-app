@@ -15,7 +15,15 @@ android/local.properties
 *.dmg
 *.AppImage
 *.deb
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
 ios/build/
+ios/*.xcodeproj/
+dist/
+dist-desktop/
+release-assets/
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/

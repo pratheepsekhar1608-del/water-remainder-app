@@ -1,14 +1,18 @@
 import AVFoundation
 import Foundation
 
-final class SoundSynthesizer {
+final class SoundSynthesizer: NSObject, AVAudioPlayerDelegate {
     static let shared = SoundSynthesizer()
     private static let sampleRate = 44100
+    private static let totalDurationSec = 1.4
+    private static let expectedWavBytes = 44 + Int(Double(sampleRate) * totalDurationSec) * 2
     private static let allRingtones = ["gentle-chime", "water-drop", "soft-bell", "classic-beep"]
 
     private var player: AVAudioPlayer?
 
-    private init() {}
+    private override init() {
+        super.init()
+    }
 
     func ensureNotificationSoundsExist() {
         guard let libraryDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
@@ -19,6 +23,11 @@ final class SoundSynthesizer {
 
         for id in Self.allRingtones {
             let fileURL = soundsDir.appendingPathComponent("\(id).wav")
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+               let size = attrs[.size] as? Int,
+               size == Self.expectedWavBytes {
+                continue
+            }
             let wav = buildWavData(ringtoneId: id)
             try? wav.write(to: fileURL, options: .atomic)
         }
@@ -27,22 +36,45 @@ final class SoundSynthesizer {
     func playRingtone(_ ringtoneId: String) {
         let wav = buildWavData(ringtoneId: ringtoneId)
         DispatchQueue.main.async {
+            if let existing = self.player {
+                existing.stop()
+                self.player = nil
+            }
             do {
-                try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
-                try AVAudioSession.sharedInstance().setActive(true)
-                self.player = try AVAudioPlayer(data: wav)
-                self.player?.volume = 1.0
-                self.player?.prepareToPlay()
-                self.player?.play()
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.ambient, options: [.mixWithOthers])
+                try session.setActive(true)
+                let newPlayer = try AVAudioPlayer(data: wav)
+                newPlayer.delegate = self
+                newPlayer.volume = 1.0
+                newPlayer.prepareToPlay()
+                newPlayer.play()
+                self.player = newPlayer
             } catch {
                 // Ignore playback errors on muted simulators
             }
         }
     }
 
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        cleanupPlayer(player)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        cleanupPlayer(player)
+    }
+
+    private func cleanupPlayer(_ finishedPlayer: AVAudioPlayer) {
+        DispatchQueue.main.async {
+            if self.player === finishedPlayer {
+                self.player = nil
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
+
     private func buildWavData(ringtoneId: String) -> Data {
-        let totalSec = 1.4
-        let count = Int(Double(Self.sampleRate) * totalSec)
+        let count = Int(Double(Self.sampleRate) * Self.totalDurationSec)
         var buf = [Double](repeating: 0.0, count: count)
 
         switch ringtoneId {
@@ -86,12 +118,16 @@ final class SoundSynthesizer {
         let startIdx = Int(startSec * Double(Self.sampleRate))
         let len = Int(durSec * Double(Self.sampleRate))
         let attackSamples = max(1, Int(0.018 * Double(Self.sampleRate)))
+        let releaseSamples = max(1, Int(0.012 * Double(Self.sampleRate)))
 
         for i in 0..<len where (startIdx + i) < buf.count {
             let t = Double(i) / Double(Self.sampleRate)
-            let env: Double = i < attackSamples
+            var env: Double = i < attackSamples
                 ? Double(i) / Double(attackSamples)
                 : exp(-5.0 * Double(i - attackSamples) / Double(max(1, len - attackSamples)))
+            if len - i <= releaseSamples {
+                env *= Double(len - i) / Double(releaseSamples)
+            }
             let phase = (t * freq).truncatingRemainder(dividingBy: 1.0)
             let wave = triangle
                 ? 1.0 - 4.0 * abs((phase - 0.25).rounded() - (phase - 0.25))
@@ -104,14 +140,23 @@ final class SoundSynthesizer {
         let startIdx = Int(startSec * Double(Self.sampleRate))
         let len = Int(durSec * Double(Self.sampleRate))
         let attackSamples = max(1, Int(0.015 * Double(Self.sampleRate)))
-        let k = log(f1 / f0) / durSec
+        let releaseSamples = max(1, Int(0.012 * Double(Self.sampleRate)))
+        let safeF0 = max(1.0, f0)
+        let safeF1 = max(1.0, f1)
+        let isFlat = abs(safeF1 - safeF0) < 1e-6
+        let k = isFlat ? 0.0 : log(safeF1 / safeF0) / max(0.001, durSec)
 
         for i in 0..<len where (startIdx + i) < buf.count {
             let t = Double(i) / Double(Self.sampleRate)
-            let env: Double = i < attackSamples
+            var env: Double = i < attackSamples
                 ? Double(i) / Double(attackSamples)
                 : exp(-4.5 * Double(i - attackSamples) / Double(max(1, len - attackSamples)))
-            let phase = 2.0 * .pi * f0 * (exp(k * t) - 1.0) / k
+            if len - i <= releaseSamples {
+                env *= Double(len - i) / Double(releaseSamples)
+            }
+            let phase = isFlat
+                ? 2.0 * .pi * safeF0 * t
+                : 2.0 * .pi * safeF0 * (exp(k * t) - 1.0) / k
             buf[startIdx + i] += sin(phase) * peak * env
         }
     }

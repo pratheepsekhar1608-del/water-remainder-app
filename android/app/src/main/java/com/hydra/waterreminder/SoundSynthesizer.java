@@ -15,72 +15,111 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class SoundSynthesizer {
     private static final int SAMPLE_RATE = 44100;
     private static final int WAV_VERSION = 2;
+    private static final int TOTAL_SAMPLES = (int) (SAMPLE_RATE * 1.5);
+    private static final long EXPECTED_WAV_BYTES = 44L + (TOTAL_SAMPLES * 2L);
+
+    private static final Object FILE_LOCK = new Object();
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "HydraSoundWorker");
+        t.setDaemon(false);
+        return t;
+    });
+
+    private static volatile MediaPlayer activePlayer = null;
 
     private SoundSynthesizer() {
     }
 
     public static void playRingtoneAsync(final Context context, final String ringtoneId, final boolean isAlarm) {
         final Context appContext = context.getApplicationContext();
-        Thread thread = new Thread(() -> playRingtoneBlocking(appContext, ringtoneId, isAlarm), "HydraSoundThread");
-        thread.setDaemon(false);
-        thread.start();
-    }
+        stopActivePlayer();
 
-    private static void playRingtoneBlocking(Context context, String ringtoneId, boolean isAlarm) {
-        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        // Acquire WakeLock synchronously before submitting async work so Doze cannot freeze CPU in between
         PowerManager.WakeLock wakeLock = null;
-        if (pm != null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HydraWaterReminder:SoundWake");
-            wakeLock.acquire(5_000L);
-        }
-
-        AudioManager audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        AudioFocusRequest focusRequest = null;
-        MediaPlayer player = null;
-
-        try {
-            String safeId = sanitizeId(ringtoneId);
-            File wavFile = ensureWavFile(context, safeId);
-            AudioAttributes attrs = chooseAudioAttributes(audioManager, isAlarm);
-
-            if (audioManager != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                            .setAudioAttributes(attrs)
-                            .build();
-                    audioManager.requestAudioFocus(focusRequest);
-                } else {
-                    @SuppressWarnings("deprecation")
-                    int ignored = audioManager.requestAudioFocus(
-                            null,
-                            isAlarm ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC,
-                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                    );
+        if (isAlarm) {
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                try {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HydraWaterReminder:SoundWake");
+                    wakeLock.acquire(8_000L);
+                } catch (Throwable ignored) {
+                    wakeLock = null;
                 }
             }
+        }
+
+        final PowerManager.WakeLock heldLock = wakeLock;
+        EXECUTOR.execute(() -> playRingtoneBlocking(appContext, ringtoneId, isAlarm, heldLock));
+    }
+
+    private static void stopActivePlayer() {
+        MediaPlayer prev = activePlayer;
+        activePlayer = null;
+        if (prev != null) {
+            try {
+                if (prev.isPlaying()) {
+                    prev.stop();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                prev.release();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void playRingtoneBlocking(
+            Context context,
+            String ringtoneId,
+            boolean isAlarm,
+            PowerManager.WakeLock wakeLock
+    ) {
+        AudioManager audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        Object focusToken = null;
+        MediaPlayer player = null;
+        boolean needFallback = false;
+
+        try {
+            String safeId = TimerPrefs.sanitizeRingtone(ringtoneId);
+            File wavFile = ensureWavFile(context, safeId);
+            AudioAttributes attrs = chooseAudioAttributes(audioManager, isAlarm);
+            focusToken = requestTransientFocus(audioManager, attrs, isAlarm);
 
             final CountDownLatch doneLatch = new CountDownLatch(1);
+            final AtomicBoolean failed = new AtomicBoolean(false);
             player = new MediaPlayer();
+            activePlayer = player;
             player.setAudioAttributes(attrs);
             player.setDataSource(wavFile.getAbsolutePath());
             player.setVolume(1.0f, 1.0f);
             player.setOnCompletionListener(mp -> doneLatch.countDown());
             player.setOnErrorListener((mp, what, extra) -> {
+                failed.set(true);
                 doneLatch.countDown();
                 return true;
             });
             player.prepare();
             player.start();
 
-            doneLatch.await(3500L, TimeUnit.MILLISECONDS);
+            boolean finished = doneLatch.await(3500L, TimeUnit.MILLISECONDS);
+            if (!finished || failed.get()) {
+                needFallback = true;
+            }
         } catch (Throwable primaryError) {
-            playFallbackSystemTone(context);
+            needFallback = true;
         } finally {
+            if (activePlayer == player) {
+                activePlayer = null;
+            }
             if (player != null) {
                 try {
                     if (player.isPlaying()) {
@@ -93,22 +132,66 @@ public final class SoundSynthesizer {
                 } catch (Throwable ignored) {
                 }
             }
-            if (audioManager != null) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                        audioManager.abandonAudioFocusRequest(focusRequest);
-                    } else {
-                        @SuppressWarnings("deprecation")
-                        int ignored = audioManager.abandonAudioFocus(null);
-                    }
-                } catch (Throwable ignored) {
-                }
+        }
+
+        if (needFallback && isAlarm) {
+            playFallbackSystemTone(context, audioManager);
+        }
+
+        abandonTransientFocus(audioManager, focusToken);
+
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Throwable ignored) {
             }
-            if (wakeLock != null && wakeLock.isHeld()) {
-                try {
-                    wakeLock.release();
-                } catch (Throwable ignored) {
-                }
+        }
+    }
+
+    private static Object requestTransientFocus(AudioManager audioManager, AudioAttributes attrs, boolean isAlarm) {
+        if (audioManager == null) return null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return Api26AudioFocus.request(audioManager, attrs);
+            }
+            @SuppressWarnings("deprecation")
+            int res = audioManager.requestAudioFocus(
+                    null,
+                    isAlarm ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            );
+            return res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? Boolean.TRUE : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void abandonTransientFocus(AudioManager audioManager, Object focusToken) {
+        if (audioManager == null || focusToken == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Api26AudioFocus.abandon(audioManager, focusToken);
+            } else {
+                @SuppressWarnings("deprecation")
+                int ignored = audioManager.abandonAudioFocus(null);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class Api26AudioFocus {
+        static Object request(AudioManager am, AudioAttributes attrs) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null;
+            AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .build();
+            int res = am.requestAudioFocus(req);
+            return res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? req : null;
+        }
+
+        static void abandon(AudioManager am, Object token) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && token instanceof AudioFocusRequest) {
+                am.abandonAudioFocusRequest((AudioFocusRequest) token);
             }
         }
     }
@@ -124,11 +207,8 @@ public final class SoundSynthesizer {
                 usage = AudioAttributes.USAGE_ALARM;
             }
         } else {
-            if (am != null && am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
-                usage = AudioAttributes.USAGE_MEDIA;
-            } else {
-                usage = AudioAttributes.USAGE_ALARM;
-            }
+            // Keep UI previews strictly on media stream so previews never blast at alarm volume
+            usage = AudioAttributes.USAGE_MEDIA;
         }
 
         return new AudioAttributes.Builder()
@@ -137,51 +217,58 @@ public final class SoundSynthesizer {
                 .build();
     }
 
-    private static void playFallbackSystemTone(Context context) {
+    private static void playFallbackSystemTone(Context context, AudioManager am) {
+        Ringtone ringtone = null;
         try {
-            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (uri == null) {
-                uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             }
-            if (uri != null) {
-                Ringtone ringtone = RingtoneManager.getRingtone(context, uri);
-                if (ringtone != null) {
-                    ringtone.play();
-                    Thread.sleep(1500L);
+            if (uri == null) return;
+            ringtone = RingtoneManager.getRingtone(context, uri);
+            if (ringtone == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                ringtone.setAudioAttributes(chooseAudioAttributes(am, true));
+            }
+            ringtone.play();
+            Thread.sleep(1500L);
+        } catch (Throwable ignored) {
+        } finally {
+            if (ringtone != null) {
+                try {
                     ringtone.stop();
+                } catch (Throwable ignored) {
                 }
             }
-        } catch (Throwable ignored) {
         }
-    }
-
-    private static String sanitizeId(String ringtoneId) {
-        if ("water-drop".equals(ringtoneId)
-                || "soft-bell".equals(ringtoneId)
-                || "classic-beep".equals(ringtoneId)
-                || "gentle-chime".equals(ringtoneId)) {
-            return ringtoneId;
-        }
-        return "gentle-chime";
     }
 
     private static File ensureWavFile(Context context, String id) throws IOException {
-        File dir = new File(context.getFilesDir(), "hydra_sounds");
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        File file = new File(dir, id + "_v" + WAV_VERSION + ".wav");
-        if (file.exists() && file.length() > 44) {
+        synchronized (FILE_LOCK) {
+            File dir = new File(context.getFilesDir(), "hydra_sounds");
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw new IOException("Unable to create sound directory");
+            }
+            File file = new File(dir, id + "_v" + WAV_VERSION + ".wav");
+            if (file.exists() && file.length() == EXPECTED_WAV_BYTES) {
+                return file;
+            }
+
+            File tmp = new File(dir, id + "_v" + WAV_VERSION + ".tmp");
+            short[] pcm = synthesize(id);
+            byte[] wav = wrapWav(pcm);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(wav);
+                fos.flush();
+            }
+            if (file.exists() && !file.delete()) {
+                throw new IOException("Unable to replace old sound file");
+            }
+            if (!tmp.renameTo(file)) {
+                throw new IOException("Unable to finalize sound file");
+            }
             return file;
         }
-
-        short[] pcm = synthesize(id);
-        byte[] wav = wrapWav(pcm);
-        try (FileOutputStream fos = new FileOutputStream(file)) {
-            fos.write(wav);
-        }
-        return file;
     }
 
     private static byte[] wrapWav(short[] pcm) {
@@ -190,11 +277,9 @@ public final class SoundSynthesizer {
         int totalSize = 36 + dataSize;
         int byteRate = SAMPLE_RATE * 2;
 
-        // RIFF header
         out[0] = 'R'; out[1] = 'I'; out[2] = 'F'; out[3] = 'F';
         writeIntLE(out, 4, totalSize);
         out[8] = 'W'; out[9] = 'A'; out[10] = 'V'; out[11] = 'E';
-        // fmt chunk
         out[12] = 'f'; out[13] = 'm'; out[14] = 't'; out[15] = ' ';
         writeIntLE(out, 16, 16);
         writeShortLE(out, 20, (short) 1);
@@ -203,7 +288,6 @@ public final class SoundSynthesizer {
         writeIntLE(out, 28, byteRate);
         writeShortLE(out, 32, (short) 2);
         writeShortLE(out, 34, (short) 16);
-        // data chunk
         out[36] = 'd'; out[37] = 'a'; out[38] = 't'; out[39] = 'a';
         writeIntLE(out, 40, dataSize);
 
@@ -226,8 +310,7 @@ public final class SoundSynthesizer {
     }
 
     private static short[] synthesize(String id) {
-        double totalSec = 1.5;
-        double[] buf = new double[(int) (SAMPLE_RATE * totalSec)];
+        double[] buf = new double[TOTAL_SAMPLES];
 
         switch (id) {
             case "water-drop":
@@ -273,12 +356,16 @@ public final class SoundSynthesizer {
         int startIdx = (int) (startSec * SAMPLE_RATE);
         int len = (int) (durSec * SAMPLE_RATE);
         int attackSamples = Math.max(1, (int) (0.015 * SAMPLE_RATE));
+        int fadeOutSamples = Math.max(1, (int) (0.02 * SAMPLE_RATE));
 
         for (int i = 0; i < len && (startIdx + i) < buf.length; i++) {
             double t = (double) i / SAMPLE_RATE;
             double env = i < attackSamples
                     ? (double) i / attackSamples
                     : Math.exp(-4.2 * (double) (i - attackSamples) / Math.max(1, len - attackSamples));
+            if (i > len - fadeOutSamples) {
+                env *= (double) (len - i) / fadeOutSamples;
+            }
             double phase = (t * freq) % 1.0;
             double wave = triangle
                     ? 1.0 - 4.0 * Math.abs(Math.round(phase - 0.25) - (phase - 0.25))
@@ -291,14 +378,20 @@ public final class SoundSynthesizer {
         int startIdx = (int) (startSec * SAMPLE_RATE);
         int len = (int) (durSec * SAMPLE_RATE);
         int attackSamples = Math.max(1, (int) (0.012 * SAMPLE_RATE));
-        double k = Math.log(f1 / f0) / durSec;
+        int fadeOutSamples = Math.max(1, (int) (0.015 * SAMPLE_RATE));
+        double k = Math.abs(f1 - f0) < 0.001 ? 0.0 : Math.log(f1 / f0) / durSec;
 
         for (int i = 0; i < len && (startIdx + i) < buf.length; i++) {
             double t = (double) i / SAMPLE_RATE;
             double env = i < attackSamples
                     ? (double) i / attackSamples
                     : Math.exp(-4.0 * (double) (i - attackSamples) / Math.max(1, len - attackSamples));
-            double phase = 2.0 * Math.PI * f0 * (Math.exp(k * t) - 1.0) / k;
+            if (i > len - fadeOutSamples) {
+                env *= (double) (len - i) / fadeOutSamples;
+            }
+            double phase = k == 0.0
+                    ? 2.0 * Math.PI * f0 * t
+                    : 2.0 * Math.PI * f0 * (Math.exp(k * t) - 1.0) / k;
             buf[startIdx + i] += Math.sin(phase) * peak * env;
         }
     }

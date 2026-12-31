@@ -20,7 +20,7 @@ jobs:
       - name: Sync web assets into Android assets
         run: |
           mkdir -p android/app/src/main/assets/www
-          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png android/app/src/main/assets/www/
+          cp index.html styles.css app.js manifest.webmanifest sw.js icon.svg apple-touch-icon.png icon-192.png icon-512.png android/app/src/main/assets/www/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -70,7 +70,7 @@ jobs:
       - name: Sync web assets into iOS bundle
         run: |
           mkdir -p ios/Sources/www
-          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png ios/Sources/www/
+          cp index.html styles.css app.js manifest.webmanifest sw.js icon.svg apple-touch-icon.png icon-192.png icon-512.png ios/Sources/www/
 
       - name: Install XcodeGen and generate Xcode project
         run: |
@@ -97,7 +97,7 @@ jobs:
           mkdir -p dist/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/WaterReminder.app dist/Payload/
           cd dist
-          zip -r WaterReminder-iOS.ipa Payload
+          zip -ry WaterReminder-iOS.ipa Payload
           rm -rf Payload
 
       - name: Upload iOS IPA artifact
@@ -150,7 +150,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p desktop/dist
-          cp index.html styles.css app.js manifest.webmanifest icon.svg apple-touch-icon.png desktop/dist/
+          cp index.html styles.css app.js manifest.webmanifest sw.js icon.svg apple-touch-icon.png icon-192.png icon-512.png desktop/dist/
           cd desktop
           npm install
           npx tauri icon ../ios/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
@@ -198,23 +198,35 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read app version
+        id: version
+        run: |
+          APP_VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')
+          echo "name=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$APP_VER" >> "$GITHUB_OUTPUT"
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish downloadable v1.7 Release for all platforms
+      - name: Publish downloadable Release for all platforms
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7
-          name: Sip Timer v1.7
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Sip Timer ${{ steps.version.outputs.tag }}
           body: |
-            ## Sip Timer v1.7 (UI Update)
-            - **New Sip Timer UI:** Calming teal rounded aesthetic, 24-hour active hours timeline bar with live current-time marker, clean circular progress dial, and crisp light/dark themes.
-            - **Device-Optimized Layout:** Full-screen edge-to-edge layout on mobile phones (Android & iOS with safe-area insets and synced system bars), responsive compact layout on small screens (`<= 375px`), and single-screen card layout on desktop (`460×800`).
-            - **All Platforms:** Includes Android APK (background alarms + lock-screen notifications + MediaPlayer audio), iOS IPA, Windows (Setup & Portable EXE), macOS Universal DMG, and Linux (AppImage & DEB).
+            ## Sip Timer ${{ steps.version.outputs.tag }} (Bug-Fix & Polish Update)
+            - **Fixed Active Hours Focus Box:** Removed the overlapping cyan focus outline over the `UNTIL` label and moved focus styling cleanly to the `.time-field` container.
+            - **Cross-Platform Reliability:** Fixed Android foreground-service startup safety, clock/timezone changes, pause/resume remaining time, `WebView` lifecycle & edge-to-edge insets, iOS retain cycle, quiet-window scheduling, audio session cleanup, notification deduplication, and Tauri CSP hardening.
+            - **PWA & Accessibility:** Added opaque `icon-192.png`/`icon-512.png` icons, offline service worker fallback, modal focus trap & Escape handling, contrast improvements, and reduced-motion support.
+            - **iOS Note:** `WaterReminder-iOS.ipa` is unsigned — sideload via AltStore, Sideloadly, or Xcode signing with your Apple ID.
           files: release-assets/*
+          fail_on_unmatched_files: true
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

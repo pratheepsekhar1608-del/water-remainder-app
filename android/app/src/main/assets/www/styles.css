@@ -4,12 +4,13 @@
   --bg: #e9f5f7;
   --card: #ffffff;
   --fg: #0d2b34;
-  --muted: #56747e;
+  --muted: #46636d;
   --line: #d3e5e9;
-  --accent: #0b7d8b;
+  --accent: #096f7c;
   --accent-fg: #ffffff;
   --accent-soft: #dbf0f3;
   --track: #d9ebee;
+  --off-fallback: rgba(70, 99, 109, 0.30);
   --overlay: rgba(8, 36, 44, 0.55);
   --font: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -25,6 +26,7 @@
     --accent-fg: #052229;
     --accent-soft: #15363f;
     --track: #1a3b45;
+    --off-fallback: rgba(140, 176, 186, 0.30);
     --overlay: rgba(0, 8, 10, 0.7);
     color-scheme: dark;
   }
@@ -40,6 +42,7 @@
   --accent-fg: #052229;
   --accent-soft: #15363f;
   --track: #1a3b45;
+  --off-fallback: rgba(140, 176, 186, 0.30);
   --overlay: rgba(0, 8, 10, 0.7);
   color-scheme: dark;
 }
@@ -135,14 +138,20 @@ h1 {
   align-items: center;
   justify-content: center;
   gap: 2px;
+  padding: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .time strong {
-  font-size: 3.1rem;
+  font-size: clamp(2.1rem, 11vw, 2.85rem);
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1;
+}
+
+.time.is-long strong {
+  font-size: clamp(1.6rem, 8.5vw, 2.1rem);
 }
 
 .time span {
@@ -180,18 +189,19 @@ select {
   border-radius: 14px;
   padding: 12px 14px;
   min-width: 0;
+  min-height: 44px;
 }
 
 input[type="number"] {
   width: 92px;
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 select {
   flex: 1;
-  font-size: 0.94rem;
+  font-size: 1rem;
   padding-right: 10px;
 }
 
@@ -223,6 +233,7 @@ select {
 .chip {
   flex: 1 1 0;
   min-width: 52px;
+  min-height: 40px;
   padding: 9px 0;
   border-radius: 999px;
   font-size: 0.9rem;
@@ -242,7 +253,8 @@ select {
 }
 
 .ghost {
-  padding: 12px 11px;
+  padding: 11px 11px;
+  min-height: 44px;
   border-radius: 14px;
   background: var(--bg);
   border: 1px solid var(--line);
@@ -259,6 +271,7 @@ select {
 .primary {
   flex: 1;
   padding: 16px;
+  min-height: 52px;
   border-radius: 18px;
   background: var(--accent);
   color: var(--accent-fg);
@@ -268,6 +281,7 @@ select {
 
 .secondary {
   padding: 16px 20px;
+  min-height: 52px;
   border-radius: 18px;
   background: var(--accent-soft);
   color: var(--accent);
@@ -283,6 +297,7 @@ select {
 }
 
 .hours {
+  --off: var(--off-fallback);
   --off: color-mix(in srgb, var(--muted) 30%, transparent);
   background: var(--accent-soft);
   border-radius: 22px;
@@ -345,12 +360,18 @@ select {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 16px;
-  padding: 10px 14px 8px;
+  padding: 10px 12px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
   overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.time-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(63, 193, 207, 0.22);
 }
 
 .time-field label {
@@ -358,17 +379,27 @@ select {
 }
 
 .time-field input {
+  -webkit-appearance: none;
+  appearance: none;
   font: inherit;
-  font-size: 1.15rem;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--fg);
   background: transparent;
   border: 0;
-  padding: 0;
+  padding: 2px 0 0;
+  margin: 0;
   min-width: 0;
   width: 100%;
   max-width: 100%;
   font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.time-field input:focus,
+.time-field input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .day {
@@ -405,7 +436,7 @@ select {
 
 .switch:focus-visible,
 button:focus-visible,
-input:focus-visible,
+input[type="number"]:focus-visible,
 select:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
@@ -419,6 +450,7 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   z-index: 20;
 }
 
@@ -432,6 +464,9 @@ select:focus-visible {
   padding: 30px 24px 24px;
   max-width: 360px;
   width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  margin: auto;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -481,15 +516,7 @@ select:focus-visible {
   }
 }
 
-@media (max-width: 375px) {
-  .dial {
-    width: 192px;
-  }
-
-  .time strong {
-    font-size: 2.6rem;
-  }
-
+@media (max-width: 390px) {
   .sound {
     flex-wrap: wrap;
   }
@@ -503,8 +530,35 @@ select:focus-visible {
   }
 }
 
+@media (max-width: 375px) {
+  .dial {
+    width: 192px;
+  }
+
+  .time strong {
+    font-size: 2.35rem;
+  }
+
+  .time.is-long strong {
+    font-size: 1.65rem;
+  }
+
+  .time-field {
+    padding: 9px 10px 7px;
+  }
+
+  .time-field input {
+    font-size: 0.92rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .prog {
+  .prog,
+  .switch,
+  .switch::after,
+  .times,
+  .day,
+  .time-field {
     transition: none;
   }
 }

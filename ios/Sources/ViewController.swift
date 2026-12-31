@@ -1,6 +1,18 @@
 import UIKit
 import WebKit
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var delegate: WKScriptMessageHandler?
+
+    init(_ delegate: WKScriptMessageHandler) {
+        self.delegate = delegate
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
     private var webView: WKWebView!
     private var isDarkMode = true
@@ -10,10 +22,12 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
     }
 
     override func loadView() {
+        isDarkMode = traitCollection.userInterfaceStyle != .light
+
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(self, name: "iosBridge")
+        config.userContentController.add(WeakScriptMessageHandler(self), name: "iosBridge")
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -33,22 +47,44 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
             object: nil
         )
 
+        loadAppIndex()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "iosBridge")
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            isDarkMode = traitCollection.userInterfaceStyle != .light
+            applyBackgroundColor()
+            setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    private func loadAppIndex() {
         if let indexURL = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "www") {
             let wwwDir = indexURL.deletingLastPathComponent()
             webView.loadFileURL(indexURL, allowingReadAccessTo: wwwDir)
         }
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+    @objc private func appDidBecomeActive() {
+        pushNativeStateToWeb(didAlert: false, isInitialPush: false)
     }
 
-    @objc private func appDidBecomeActive() {
-        pushNativeStateToWeb()
+    func notifyAlertOpened() {
+        pushNativeStateToWeb(didAlert: true, isInitialPush: false)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        pushNativeStateToWeb()
+        pushNativeStateToWeb(didAlert: false, isInitialPush: true)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loadAppIndex()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -61,9 +97,10 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         case "syncNativeTimer":
             let state = IOSTimerManager.TimerState(
                 status: (body["status"] as? String) ?? "idle",
-                endTimeMs: (body["endTimeMs"] as? Double) ?? 0,
-                intervalMs: (body["intervalMs"] as? Double) ?? (15 * 60_000),
-                quietTotalMs: (body["quietTotalMs"] as? Double) ?? (12 * 3600_000),
+                endTimeMs: doubleValue(body["endTimeMs"], fallback: 0),
+                remainingMs: doubleValue(body["remainingMs"], fallback: 0),
+                intervalMs: doubleValue(body["intervalMs"], fallback: 15 * 60_000),
+                quietTotalMs: doubleValue(body["quietTotalMs"], fallback: 12 * 3600_000),
                 activeHoursEnabled: (body["activeHoursEnabled"] as? Bool) ?? true,
                 activeStart: (body["activeStart"] as? String) ?? "08:00",
                 activeEnd: (body["activeEnd"] as? String) ?? "20:00",
@@ -97,16 +134,26 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         }
     }
 
-    private func pushNativeStateToWeb() {
+    private func doubleValue(_ value: Any?, fallback: Double) -> Double {
+        if let d = value as? Double, d.isFinite { return d }
+        if let n = value as? NSNumber {
+            let d = n.doubleValue
+            if d.isFinite { return d }
+        }
+        return fallback
+    }
+
+    private func pushNativeStateToWeb(didAlert: Bool, isInitialPush: Bool) {
         let json = IOSTimerManager.shared.stateJsonString()
         guard let escapedData = try? JSONSerialization.data(withJSONObject: [json]),
               let arrayStr = String(data: escapedData, encoding: .utf8) else {
             return
         }
-        // Extract quoted string literal from single-element JSON array
         let inner = String(arrayStr.dropFirst().dropLast())
-        let js = "if (typeof window.onNativeTimerUpdate === 'function') { window.onNativeTimerUpdate(\(inner), false); }"
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        let js = "if (typeof window.onNativeTimerUpdate === 'function') { window.onNativeTimerUpdate(\(inner), \(didAlert ? "true" : "false"), \(isInitialPush ? "true" : "false")); }"
+        DispatchQueue.main.async {
+            self.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     private func applyBackgroundColor() {

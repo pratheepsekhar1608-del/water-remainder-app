@@ -3,9 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b7d8b" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://appassets.androidplatform.net; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://appassets.androidplatform.net; media-src 'self'; connect-src 'self' https://appassets.androidplatform.net; object-src 'none'; base-uri 'self';" />
+  <meta name="theme-color" content="#e9f5f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#08181d" media="(prefers-color-scheme: dark)" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Sip Timer" />
   <meta name="description" content="A minimal water reminder timer. Set an interval in minutes, start the countdown, and get a chime plus a four-pulse vibration with a hydration prompt when it ends." />
   <title>Sip Timer</title>
@@ -15,10 +18,10 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <main class="card">
+  <main class="card" id="mainCard">
     <header>
       <h1>Sip Timer</h1>
-      <span class="status" id="status">Ready</span>
+      <span class="status" id="status" role="status" aria-live="polite">Ready</span>
     </header>
 
     <div class="dial">
@@ -26,7 +29,7 @@
         <circle class="track" cx="60" cy="60" r="52"></circle>
         <circle class="prog" id="prog" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="0"></circle>
       </svg>
-      <div class="time" role="timer" aria-live="off">
+      <div class="time" id="timeWrap" role="timer" aria-live="off">
         <strong id="clock">15:00</strong>
         <span id="sub">every 15 min</span>
       </div>
@@ -35,14 +38,14 @@
     <div class="row">
       <label for="mins">Remind me every</label>
       <div class="interval">
-        <input id="mins" type="number" inputmode="numeric" min="1" max="720" value="15" />
-        <span class="unit">minutes</span>
+        <input id="mins" type="number" inputmode="numeric" min="1" max="720" value="15" aria-describedby="minsUnit" />
+        <span class="unit" id="minsUnit">minutes</span>
       </div>
-      <div class="chips" id="chips">
-        <button type="button" class="chip" data-m="15" aria-pressed="true">15m</button>
-        <button type="button" class="chip" data-m="30" aria-pressed="false">30m</button>
-        <button type="button" class="chip" data-m="45" aria-pressed="false">45m</button>
-        <button type="button" class="chip" data-m="60" aria-pressed="false">60m</button>
+      <div class="chips" id="chips" role="group" aria-label="Quick interval presets">
+        <button type="button" class="chip" data-m="15" aria-pressed="true" aria-label="15 minutes">15m</button>
+        <button type="button" class="chip" data-m="30" aria-pressed="false" aria-label="30 minutes">30m</button>
+        <button type="button" class="chip" data-m="45" aria-pressed="false" aria-label="45 minutes">45m</button>
+        <button type="button" class="chip" data-m="60" aria-pressed="false" aria-label="60 minutes">60m</button>
       </div>
     </div>
 
@@ -55,7 +58,7 @@
         <div class="time-field"><label for="from">From</label><input id="from" type="time" value="08:00" /></div>
         <div class="time-field"><label for="to">Until</label><input id="to" type="time" value="20:00" /></div>
       </div>
-      <div class="day" id="day"><i id="nowMark"></i></div>
+      <div class="day" id="day" aria-hidden="true"><i id="nowMark"></i></div>
       <div class="ticks" aria-hidden="true"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div>
       <p class="hint" id="winHint"></p>
     </div>
@@ -72,7 +75,7 @@
         <button type="button" class="ghost" id="testSound">Test sound</button>
         <button type="button" class="ghost" id="testVib">Test vibe</button>
       </div>
-      <p class="hint" id="hint"></p>
+      <p class="hint" id="hint" role="status" aria-live="polite"></p>
     </div>
 
     <div class="actions">
@@ -81,7 +84,7 @@
     </div>
   </main>
 
-  <div class="overlay" id="modal" role="dialog" aria-modal="true" aria-labelledby="mt" hidden>
+  <div class="overlay" id="modal" role="dialog" aria-modal="true" aria-labelledby="mt" aria-describedby="modalDesc" hidden>
     <div class="modal">
       <svg class="drop" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M12 2.5C9 7 5.5 10.4 5.5 14.5a6.5 6.5 0 0 0 13 0C18.5 10.4 15 7 12 2.5z" fill="var(--accent)"></path>

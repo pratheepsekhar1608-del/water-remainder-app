@@ -1,6 +1,6 @@
 [package]
 name = "water-reminder"
-version = "1.7.0"
+version = "1.8.0"
 description = "Lightweight, distraction-free Water Reminder desktop application"
 authors = ["Hydra"]
 edition = "2021"

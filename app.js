@@ -3,8 +3,10 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var KEY = 'sip-timer-v1';
+  var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
   var CIRC = 2 * Math.PI * 52;
   var VIB = [250, 120, 250, 120, 250, 120, 250];
+  var MAX_INTERVAL_MIN = 720;
 
   var TONE_TO_NATIVE = {
     chime: 'gentle-chime',
@@ -34,10 +36,25 @@
   };
 
   var ctx = null;
+  var masterGain = null;
+  var activeOscs = [];
   var wake = null;
+  var wakeDesired = false;
+  var wakeRequestInFlight = false;
   var timerId = null;
+  var clockTickId = null;
   var modalHideId = null;
+  var lastFocusEl = null;
   var lastNativePollMs = 0;
+  var iosInitialSynced = false;
+
+  function isFiniteNum(v) {
+    return typeof v === 'number' && Number.isFinite(v);
+  }
+
+  function isValidTime(str) {
+    return typeof str === 'string' && TIME_RE.test(str);
+  }
 
   /* ---------- native bridges (Android / iOS / Tauri Desktop) ---------- */
   function hasAndroidBridge() {
@@ -78,6 +95,13 @@
     return null;
   }
 
+  function isTauriApp() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+      (window.__TAURI__ || location.hostname === 'tauri.localhost')
+    );
+  }
+
   function nativeRingtoneId(tone) {
     return TONE_TO_NATIVE[tone] || 'gentle-chime';
   }
@@ -105,12 +129,18 @@
   }
 
   function quietSpanMs(nextStartMs) {
+    if (!isFiniteNum(nextStartMs) || nextStartMs <= 0) return 12 * 3600000;
     var p = S.win.to.split(':');
     var eh = +p[0];
     var em = +p[1];
     var d = new Date(nextStartMs);
     d.setHours(eh, em, 0, 0);
-    if (d.getTime() >= nextStartMs) d.setDate(d.getDate() - 1);
+    if (d.getTime() >= nextStartMs) {
+      var prev = new Date(nextStartMs);
+      prev.setDate(prev.getDate() - 1);
+      prev.setHours(eh, em, 0, 0);
+      d = prev;
+    }
     return Math.max(60000, nextStartMs - d.getTime());
   }
 
@@ -118,12 +148,15 @@
     var statusStr = nativeStatusFromState();
     var quietMs = S.waiting && S.endAt ? quietSpanMs(S.endAt) : 12 * 3600000;
     var ringtone = nativeRingtoneId(S.tone);
+    var endMs = S.status === 'running' ? Math.round(S.endAt || 0) : 0;
+    var remMs = S.status === 'paused' ? Math.round(S.rem || 0) : 0;
 
     if (hasNativeScheduler()) {
       try {
         window.AndroidBridge.syncNativeTimer(
           statusStr,
-          Math.round(S.endAt || 0),
+          endMs,
+          remMs,
           Math.round(totalMs()),
           Math.round(quietMs),
           Boolean(S.win.on),
@@ -138,7 +171,8 @@
       postIOSMessage({
         action: 'syncNativeTimer',
         status: statusStr,
-        endTimeMs: Math.round(S.endAt || 0),
+        endTimeMs: endMs,
+        remainingMs: remMs,
         intervalMs: Math.round(totalMs()),
         quietTotalMs: Math.round(quietMs),
         activeHoursEnabled: Boolean(S.win.on),
@@ -156,14 +190,42 @@
     if (syncNative) syncNativeFromState();
   }
 
-  function applyNativeState(rawJson, didAlert) {
+  function migrateLegacyKeys() {
+    try {
+      if (localStorage.getItem(KEY) !== null) return;
+      var oldInterval = localStorage.getItem('hydra_interval_minutes');
+      var oldTone = localStorage.getItem('hydra_ringtone');
+      var oldOn = localStorage.getItem('hydra_active_hours_enabled');
+      var oldStart = localStorage.getItem('hydra_active_start');
+      var oldEnd = localStorage.getItem('hydra_active_end');
+      if (oldInterval === null && oldTone === null && oldOn === null) return;
+
+      var parsedInterval = Number(oldInterval);
+      if (isFiniteNum(parsedInterval) && parsedInterval >= 1) {
+        S.interval = Math.min(MAX_INTERVAL_MIN, Math.round(parsedInterval));
+      }
+      if (oldTone) S.tone = uiToneId(oldTone);
+      if (oldOn === 'false') S.win.on = false;
+      if (isValidTime(oldStart)) S.win.from = oldStart;
+      if (isValidTime(oldEnd)) S.win.to = oldEnd;
+      save(false);
+    } catch (e) {}
+  }
+
+  function applyNativeState(rawJson, didAlert, isInitialPush) {
     if (!rawJson) return false;
     try {
       var ns = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
       if (!ns || !ns.status) return false;
 
-      if (typeof ns.intervalMs === 'number' && ns.intervalMs >= 60000) {
-        S.interval = Math.min(720, Math.max(1, Math.round(ns.intervalMs / 60000)));
+      // Avoid clobbering existing localStorage preferences with uninitialized native idle defaults on cold start
+      if (isInitialPush && ns.status === 'idle' && (S.status !== 'idle' || localStorage.getItem(KEY) !== null)) {
+        syncNativeFromState();
+        return false;
+      }
+
+      if (isFiniteNum(ns.intervalMs) && ns.intervalMs >= 60000 && ns.intervalMs <= MAX_INTERVAL_MIN * 60000) {
+        S.interval = Math.min(MAX_INTERVAL_MIN, Math.max(1, Math.round(ns.intervalMs / 60000)));
         $('mins').value = S.interval;
       }
       if (ns.ringtone) {
@@ -173,12 +235,11 @@
       if (typeof ns.activeHoursEnabled === 'boolean') {
         S.win.on = ns.activeHoursEnabled;
       }
-      var re = /^\d\d:\d\d$/;
-      if (re.test(ns.activeStart)) {
+      if (isValidTime(ns.activeStart)) {
         S.win.from = ns.activeStart;
         $('from').value = S.win.from;
       }
-      if (re.test(ns.activeEnd)) {
+      if (isValidTime(ns.activeEnd)) {
         S.win.to = ns.activeEnd;
         $('to').value = S.win.to;
       }
@@ -186,21 +247,34 @@
       if (ns.status === 'running' || ns.status === 'quiet') {
         S.status = 'running';
         S.waiting = ns.status === 'quiet';
-        S.endAt = typeof ns.endTimeMs === 'number' ? ns.endTimeMs : 0;
+        S.endAt = isFiniteNum(ns.endTimeMs) && ns.endTimeMs > 0 ? ns.endTimeMs : Date.now() + totalMs();
         S.rem = 0;
         loop();
+        lockScreen(!S.waiting && !hasNativeScheduler());
       } else if (ns.status === 'paused') {
         S.status = 'paused';
         S.waiting = false;
         S.endAt = 0;
-        S.rem = S.rem > 0 ? S.rem : totalMs();
+        if (isFiniteNum(ns.remainingMs) && ns.remainingMs > 0) {
+          S.rem = Math.min(totalMs(), ns.remainingMs);
+        } else {
+          S.rem = S.rem > 0 ? S.rem : totalMs();
+        }
+        stopVibrate();
+        lockScreen(false);
         stopLoop();
+        clearModalTimer();
+        $('modal').hidden = true;
       } else {
         S.status = 'idle';
         S.waiting = false;
         S.endAt = 0;
         S.rem = 0;
+        stopVibrate();
+        lockScreen(false);
         stopLoop();
+        clearModalTimer();
+        $('modal').hidden = true;
       }
 
       save(false);
@@ -216,20 +290,39 @@
   }
 
   function restore() {
+    migrateLegacyKeys();
+
     try {
-      var saved = JSON.parse(localStorage.getItem(KEY) || '{}');
-      if (saved.interval >= 1 && saved.interval <= 720) S.interval = Math.round(saved.interval);
-      if (['chime', 'drop', 'bell', 'beep'].indexOf(saved.tone) > -1) S.tone = saved.tone;
-      if (saved.status === 'running' && saved.endAt > 0) { S.status = 'running'; S.endAt = saved.endAt; }
-      else if (saved.status === 'paused' && saved.rem > 0) { S.status = 'paused'; S.rem = saved.rem; }
-      if (saved.win) {
-        var re = /^\d\d:\d\d$/;
-        S.win.on = saved.win.on !== false;
-        if (re.test(saved.win.from)) S.win.from = saved.win.from;
-        if (re.test(saved.win.to)) S.win.to = saved.win.to;
+      var rawSaved = localStorage.getItem(KEY);
+      if (rawSaved) {
+        var saved = JSON.parse(rawSaved);
+        if (saved && typeof saved === 'object') {
+          if (isFiniteNum(saved.interval) && saved.interval >= 1 && saved.interval <= MAX_INTERVAL_MIN) {
+            S.interval = Math.round(saved.interval);
+          }
+          if (['chime', 'drop', 'bell', 'beep'].indexOf(saved.tone) > -1) {
+            S.tone = saved.tone;
+          }
+          if (saved.status === 'running' && isFiniteNum(saved.endAt) && saved.endAt > 0 && saved.endAt < 8.64e15) {
+            S.status = 'running';
+            S.endAt = saved.endAt;
+            S.rem = 0;
+          } else if (saved.status === 'paused' && isFiniteNum(saved.rem) && saved.rem > 0 && saved.rem <= MAX_INTERVAL_MIN * 60000) {
+            S.status = 'paused';
+            S.rem = saved.rem;
+            S.endAt = 0;
+          }
+          if (saved.win && typeof saved.win === 'object') {
+            S.win.on = saved.win.on !== false;
+            if (isValidTime(saved.win.from)) S.win.from = saved.win.from;
+            if (isValidTime(saved.win.to)) S.win.to = saved.win.to;
+          }
+          S.waiting = S.status === 'running' && Boolean(saved.waiting);
+        }
       }
-      S.waiting = S.status === 'running' && !!saved.waiting;
-    } catch (e) {}
+    } catch (e) {
+      try { localStorage.removeItem(KEY); } catch (ignored) {}
+    }
 
     $('mins').value = S.interval;
     $('tone').value = S.tone;
@@ -241,15 +334,21 @@
         var raw = window.AndroidBridge.getNativeStateJson();
         var parsed = raw ? JSON.parse(raw) : null;
         if (parsed && parsed.status && parsed.status !== 'idle') {
-          applyNativeState(parsed, false);
+          applyNativeState(parsed, false, true);
           return;
         }
       } catch (e) {}
     }
 
     if (S.status === 'running') {
+      lockScreen(!S.waiting && !hasNativeScheduler());
       loop();
-      tick();
+      // On iOS, defer expiry firing until ViewController pushes native state on didFinish
+      if (!hasIOSBridge() || iosInitialSynced || S.endAt > Date.now()) {
+        tick();
+      } else {
+        render();
+      }
     } else {
       render();
     }
@@ -260,11 +359,26 @@
     try {
       if (!ctx) {
         var AC = window.AudioContext || window.webkitAudioContext;
-        if (AC) ctx = new AC();
+        if (AC) {
+          ctx = new AC();
+          masterGain = ctx.createGain();
+          masterGain.gain.value = 0.85;
+          masterGain.connect(ctx.destination);
+        }
       }
-      if (ctx && ctx.state === 'suspended') ctx.resume();
+      if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+        var p = ctx.resume();
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      }
     } catch (e) {}
     return ctx;
+  }
+
+  function stopWebAudio() {
+    for (var i = 0; i < activeOscs.length; i++) {
+      try { activeOscs[i].stop(); } catch (e) {}
+    }
+    activeOscs = [];
   }
 
   function note(freq, start, dur, type, vol, endFreq) {
@@ -277,15 +391,20 @@
     g.gain.exponentialRampToValueAtTime(vol, start + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     o.connect(g);
-    g.connect(ctx.destination);
+    g.connect(masterGain || ctx.destination);
+    activeOscs.push(o);
+    o.onended = function () {
+      var idx = activeOscs.indexOf(o);
+      if (idx > -1) activeOscs.splice(idx, 1);
+    };
     o.start(start);
     o.stop(start + dur + 0.05);
   }
 
   var TONES = {
-    chime: function (t) { note(784, t, 1.4, 'sine', 0.45); note(1175, t + 0.18, 1.6, 'sine', 0.38); note(1568, t + 0.36, 1.8, 'sine', 0.28); },
-    drop: function (t) { note(1400, t, 0.22, 'sine', 0.52, 420); note(1000, t + 0.4, 0.3, 'sine', 0.36, 320); },
-    bell: function (t) { note(523, t, 2.4, 'sine', 0.45); note(784, t, 2.0, 'sine', 0.22); note(1250, t, 1.4, 'sine', 0.12); },
+    chime: function (t) { note(784, t, 1.4, 'sine', 0.42); note(1175, t + 0.18, 1.6, 'sine', 0.34); note(1568, t + 0.36, 1.8, 'sine', 0.24); },
+    drop: function (t) { note(1400, t, 0.22, 'sine', 0.50, 420); note(1000, t + 0.4, 0.3, 'sine', 0.34, 320); },
+    bell: function (t) { note(523, t, 2.4, 'sine', 0.42); note(784, t, 2.0, 'sine', 0.20); note(1250, t, 1.4, 'sine', 0.11); },
     beep: function (t) { for (var i = 0; i < 3; i++) note(880, t + i * 0.28, 0.16, 'square', 0.18); },
   };
 
@@ -301,7 +420,17 @@
       return;
     }
     if (!audio()) return;
-    try { (TONES[name] || TONES.chime)(ctx.currentTime + 0.02); } catch (e) {}
+    stopWebAudio();
+    var schedule = function () {
+      try {
+        (TONES[name] || TONES.chime)(ctx.currentTime + 0.02);
+      } catch (e) {}
+    };
+    if (ctx.state === 'running') {
+      schedule();
+    } else if (ctx.resume) {
+      ctx.resume().then(schedule).catch(function () {});
+    }
   }
 
   function vibrate() {
@@ -332,16 +461,18 @@
 
   /* ---------- notifications ---------- */
   function requestNotifPerm() {
+    if (hasAndroidBridge() || hasIOSBridge()) return;
     var tauriNotif = getTauriNotificationApi();
     if (tauriNotif) {
       tauriNotif.isPermissionGranted().then(function (ok) {
-        if (!ok) tauriNotif.requestPermission();
+        if (!ok) return tauriNotif.requestPermission();
       }).catch(function () {});
       return;
     }
     try {
       if (window.Notification && Notification.permission === 'default') {
-        Notification.requestPermission();
+        var p = Notification.requestPermission();
+        if (p && typeof p.catch === 'function') p.catch(function () {});
       }
     } catch (e) {}
   }
@@ -362,15 +493,27 @@
       }).catch(function () {});
       return;
     }
+    if (!window.Notification || Notification.permission !== 'granted') return;
     try {
-      if (window.Notification && Notification.permission === 'granted' && document.hidden) {
-        new Notification('Time to hydrate!', { body: body });
+      new Notification('Time to hydrate!', { body: body, icon: './icon-192.png' });
+    } catch (e) {
+      // Android Chrome PWA requires ServiceWorkerRegistration.showNotification
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+        navigator.serviceWorker.ready.then(function (reg) {
+          if (reg && reg.showNotification) {
+            reg.showNotification('Time to hydrate!', { body: body, icon: './icon-192.png' });
+          }
+        }).catch(function () {});
       }
-    } catch (e) {}
+    }
   }
 
   /* ---------- active hours ---------- */
-  function mins(str) { var p = str.split(':'); return +p[0] * 60 + +p[1]; }
+  function mins(str) {
+    if (!isValidTime(str)) return 0;
+    var p = str.split(':');
+    return +p[0] * 60 + +p[1];
+  }
 
   function inWin(ts) {
     if (!S.win.on) return true;
@@ -384,23 +527,32 @@
 
   function nextStart(ts) {
     var a = mins(S.win.from);
+    var sh = Math.floor(a / 60);
+    var sm = a % 60;
     var d = new Date(ts);
-    d.setHours(Math.floor(a / 60), a % 60, 0, 0);
-    if (d.getTime() <= ts) d.setDate(d.getDate() + 1);
+    d.setHours(sh, sm, 0, 0);
+    if (d.getTime() <= ts) {
+      var nextDay = new Date(ts);
+      nextDay.setDate(nextDay.getDate() + 1);
+      nextDay.setHours(sh, sm, 0, 0);
+      d = nextDay;
+    }
     return d.getTime();
   }
 
   function plan(ms) {
-    var t = Date.now() + ms;
-    S.waiting = false;
-    if (!inWin(t)) {
-      t = nextStart(t);
+    var now = Date.now();
+    if (!inWin(now)) {
       S.waiting = true;
+      S.endAt = nextStart(now);
+      return;
     }
-    S.endAt = t;
+    S.waiting = false;
+    S.endAt = now + ms;
   }
 
   function fmt12(str) {
+    if (!isValidTime(str)) return str;
     var h = +str.split(':')[0];
     var m = str.split(':')[1];
     var ap = h >= 12 ? 'PM' : 'AM';
@@ -426,6 +578,8 @@
     $('nowMark').style.left = ((d.getHours() * 60 + d.getMinutes()) / 14.4) + '%';
     $('winOn').setAttribute('aria-checked', String(S.win.on));
     $('hours').classList.toggle('off', !S.win.on);
+    $('from').disabled = !S.win.on;
+    $('to').disabled = !S.win.on;
     $('winHint').textContent = !S.win.on
       ? 'Off. Reminders ring at any hour.'
       : a === b
@@ -435,7 +589,18 @@
 
   function applyWin() {
     if (S.status === 'running') {
-      start();
+      var now = Date.now();
+      if (!inWin(now)) {
+        S.waiting = true;
+        S.endAt = nextStart(now);
+      } else if (S.waiting) {
+        S.waiting = false;
+        S.endAt = now + totalMs();
+      }
+      // If already running inside active hours, preserve existing S.endAt countdown!
+      save();
+      lockScreen(!S.waiting && !hasNativeScheduler());
+      render();
     } else {
       save();
       render();
@@ -445,7 +610,14 @@
   function winChange() {
     var f = $('from').value;
     var t = $('to').value;
-    if (!f || !t) return;
+    if (!isValidTime(f)) {
+      $('from').value = S.win.from;
+      return;
+    }
+    if (!isValidTime(t)) {
+      $('to').value = S.win.to;
+      return;
+    }
     S.win.from = f;
     S.win.to = t;
     applyWin();
@@ -461,7 +633,7 @@
   }
 
   function fmt(ms) {
-    var s = Math.ceil(ms / 1000);
+    var s = Math.ceil(Math.max(0, ms) / 1000);
     var h = Math.floor(s / 3600);
     var m = Math.floor((s % 3600) / 60);
     var x = s % 60;
@@ -471,8 +643,10 @@
 
   function render() {
     var r = remaining();
+    var text = fmt(r);
     var ringSpan = S.waiting && S.endAt > 0 ? quietSpanMs(S.endAt) : totalMs();
-    $('clock').textContent = fmt(r);
+    $('clock').textContent = text;
+    $('timeWrap').classList.toggle('is-long', text.length > 5);
     $('prog').style.strokeDashoffset = String(CIRC * (1 - Math.min(1, r / ringSpan)));
     $('prog').setAttribute('stroke-dasharray', CIRC.toFixed(2));
     var labels = { idle: 'Ready', running: 'Running', paused: 'Paused' };
@@ -485,28 +659,46 @@
     for (var i = 0; i < chips.length; i++) {
       chips[i].setAttribute('aria-pressed', String(+chips[i].dataset.m === S.interval));
     }
-    document.title = S.status === 'running' ? fmt(r) + ' · Sip Timer' : 'Sip Timer';
+    document.title = S.status === 'running' ? text + ' · Sip Timer' : 'Sip Timer';
     renderWin();
   }
 
   function tick() {
     var now = Date.now();
-    if (S.status === 'running' && now >= S.endAt) {
-      if (hasNativeScheduler()) {
-        if (now - lastNativePollMs >= 1000) {
-          lastNativePollMs = now;
-          try { applyNativeState(window.AndroidBridge.getNativeStateJson(), false); } catch (e) {}
+    if (S.status === 'running') {
+      if (!S.waiting && !inWin(now)) {
+        if (hasNativeScheduler()) {
+          if (now - lastNativePollMs >= 1000) {
+            lastNativePollMs = now;
+            try { applyNativeState(window.AndroidBridge.getNativeStateJson(), false, false); } catch (e) {}
+          }
+        } else {
+          S.waiting = true;
+          S.endAt = nextStart(now);
+          save();
+          lockScreen(false);
         }
         render();
         return;
       }
-      if (inWin(now)) {
-        fire();
-        return;
+
+      if (now >= S.endAt) {
+        if (hasNativeScheduler()) {
+          if (now - lastNativePollMs >= 1000) {
+            lastNativePollMs = now;
+            try { applyNativeState(window.AndroidBridge.getNativeStateJson(), false, false); } catch (e) {}
+          }
+          render();
+          return;
+        }
+        if (inWin(now)) {
+          fire();
+          return;
+        }
+        plan(0);
+        save();
+        lockScreen(false);
       }
-      plan(0);
-      save();
-      lockScreen(false);
     }
     render();
   }
@@ -515,24 +707,40 @@
   function stopLoop() { clearInterval(timerId); timerId = null; }
 
   function lockScreen(on) {
+    wakeDesired = Boolean(on);
     try {
-      if (on && navigator.wakeLock && !wake) {
+      if (wakeDesired) {
+        if (!navigator.wakeLock || wake || wakeRequestInFlight) return;
+        wakeRequestInFlight = true;
         navigator.wakeLock.request('screen').then(function (l) {
+          wakeRequestInFlight = false;
+          if (!wakeDesired) {
+            l.release().catch(function () {});
+            return;
+          }
           wake = l;
-          l.addEventListener('release', function () { wake = null; });
-        }, function () {});
-      } else if (!on && wake) {
-        wake.release();
+          l.addEventListener('release', function () {
+            if (wake === l) wake = null;
+          });
+        }, function () {
+          wakeRequestInFlight = false;
+        });
+      } else if (wake) {
+        var current = wake;
         wake = null;
+        current.release().catch(function () {});
       }
-    } catch (e) {}
+    } catch (e) {
+      wakeRequestInFlight = false;
+    }
   }
 
   function start() {
     audio();
     requestNotifPerm();
-    var ms = S.status === 'paused' ? S.rem : totalMs();
+    var ms = S.status === 'paused' && S.rem > 0 ? S.rem : totalMs();
     S.status = 'running';
+    S.rem = 0;
     plan(ms);
     save();
     lockScreen(!S.waiting && !hasNativeScheduler());
@@ -541,9 +749,13 @@
   }
 
   function pause() {
-    S.rem = S.waiting ? totalMs() : remaining();
+    var rem = S.waiting ? totalMs() : remaining();
+    S.rem = rem > 0 ? rem : totalMs();
+    S.endAt = 0;
     S.waiting = false;
     S.status = 'paused';
+    stopVibrate();
+    stopWebAudio();
     save();
     lockScreen(false);
     stopLoop();
@@ -557,10 +769,11 @@
     S.waiting = false;
     clearModalTimer();
     stopVibrate();
+    stopWebAudio();
     save();
     lockScreen(false);
     stopLoop();
-    $('modal').hidden = true;
+    hideModal();
     render();
   }
 
@@ -572,15 +785,27 @@
   }
 
   function showPopupOnly(nextEndMs) {
+    lastFocusEl = document.activeElement;
     $('modalDesc').textContent = 'Drink a glass of water. Next reminder at ' + fmtClock(nextEndMs) + '.';
+    $('mainCard').setAttribute('inert', '');
     $('modal').hidden = false;
     $('drank').focus();
     clearModalTimer();
     var hideMs = Math.min(15000, Math.max(4000, totalMs() * 0.75));
     modalHideId = setTimeout(function () {
-      $('modal').hidden = true;
+      hideModal();
       modalHideId = null;
     }, hideMs);
+  }
+
+  function hideModal() {
+    if ($('modal').hidden) return;
+    $('modal').hidden = true;
+    $('mainCard').removeAttribute('inert');
+    if (lastFocusEl && typeof lastFocusEl.focus === 'function') {
+      try { lastFocusEl.focus(); } catch (e) {}
+    }
+    lastFocusEl = null;
   }
 
   function fire() {
@@ -589,14 +814,27 @@
     var nextEnd = (S.endAt > 0 && now - S.endAt < ms) ? S.endAt + ms : now + ms;
 
     S.status = 'running';
-    S.waiting = !inWin(nextEnd);
-    S.endAt = S.waiting ? nextStart(nextEnd) : nextEnd;
+    S.rem = 0;
+    if (!inWin(now)) {
+      S.waiting = true;
+      S.endAt = nextStart(now);
+      save();
+      lockScreen(false);
+      render();
+      return;
+    }
+
+    S.waiting = false;
+    S.endAt = nextEnd;
     save();
     loop();
-    lockScreen(!S.waiting);
+    lockScreen(!hasNativeScheduler());
 
     playTone(S.tone);
-    vibrate();
+    var vibOk = vibrate();
+    if (!vibOk && !hasAndroidBridge() && !hasIOSBridge()) {
+      $('hint').textContent = 'Tap anywhere once to enable vibration alerts.';
+    }
     sendNotification(S.endAt);
     showPopupOnly(S.endAt);
     render();
@@ -605,17 +843,35 @@
   function dismiss() {
     clearModalTimer();
     stopVibrate();
-    $('modal').hidden = true;
+    stopWebAudio();
+    hideModal();
   }
 
+  window.__sipDismissModal = function () {
+    if (!$('modal').hidden) {
+      dismiss();
+      return true;
+    }
+    return false;
+  };
+
   function setInterval_(m) {
-    m = Math.round(+m);
-    if (!(m >= 1)) return;
-    S.interval = Math.min(720, m);
+    var parsed = Math.round(+m);
+    if (!isFiniteNum(parsed) || parsed < 1) {
+      $('mins').value = S.interval;
+      return;
+    }
+    var clamped = Math.min(MAX_INTERVAL_MIN, parsed);
+    if (clamped === S.interval && S.status === 'running') {
+      $('mins').value = S.interval;
+      return;
+    }
+    S.interval = clamped;
     $('mins').value = S.interval;
     var wasRunning = S.status === 'running';
     S.status = 'idle';
     S.rem = 0;
+    S.endAt = 0;
     if (wasRunning) {
       start();
     } else {
@@ -645,15 +901,27 @@
     $('hint').textContent = ok ? '' : "Vibration isn't available on this device or browser.";
   });
 
-  window.onNativeTimerUpdate = function (jsonStr, didAlert) {
-    applyNativeState(jsonStr, Boolean(didAlert));
+  document.addEventListener('keydown', function (e) {
+    if ($('modal').hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      dismiss();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      $('drank').focus();
+    }
+  });
+
+  window.onNativeTimerUpdate = function (jsonStr, didAlert, isInitialPush) {
+    iosInitialSynced = true;
+    applyNativeState(jsonStr, Boolean(didAlert), Boolean(isInitialPush));
   };
 
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) {
       audio();
       if (hasNativeScheduler()) {
-        try { applyNativeState(window.AndroidBridge.getNativeStateJson(), false); } catch (e) {}
+        try { applyNativeState(window.AndroidBridge.getNativeStateJson(), false, false); } catch (e) {}
       } else {
         tick();
       }
@@ -661,23 +929,39 @@
     }
   });
 
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    var onThemeChange = function () { syncNativeTheme(); };
+    if (mq.addEventListener) mq.addEventListener('change', onThemeChange);
+    else if (mq.addListener) mq.addListener(onThemeChange);
+  }
+
   $('winOn').addEventListener('click', function () { S.win.on = !S.win.on; applyWin(); });
   $('from').addEventListener('change', winChange);
   $('to').addEventListener('change', winChange);
 
   syncNativeTheme();
   restore();
+  clockTickId = setInterval(function () {
+    if (S.status !== 'running') renderWin();
+  }, 60000);
 
-  if (!(hasAndroidBridge() || hasIOSBridge() || navigator.vibrate)) {
+  if (!(hasAndroidBridge() || hasIOSBridge() || (navigator.vibrate && /Android|Mobile/i.test(navigator.userAgent)))) {
     $('hint').textContent = 'Vibration works on most Android browsers. It may not run on this device.';
   }
 
   if (
     !hasAndroidBridge() &&
     !hasIOSBridge() &&
+    !isTauriApp() &&
     'serviceWorker' in navigator &&
-    (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+    window.isSecureContext
   ) {
-    navigator.serviceWorker.register('./sw.js').catch(function () {});
+    navigator.serviceWorker.register('./sw.js').then(function (reg) {
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        // Keep active timer state in localStorage; new assets apply cleanly on next reload
+      });
+      if (reg && reg.update) reg.update().catch(function () {});
+    }).catch(function () {});
   }
 })();

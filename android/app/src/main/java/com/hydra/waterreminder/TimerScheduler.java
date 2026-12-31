@@ -43,7 +43,7 @@ public final class TimerScheduler {
 
         NotificationChannel alertChannel = new NotificationChannel(
                 ALERT_CHANNEL_ID,
-                "Water Reminders",
+                "Sip Timer Reminders",
                 NotificationManager.IMPORTANCE_HIGH
         );
         alertChannel.setDescription("Hydration reminder notifications shown even when locked");
@@ -57,7 +57,7 @@ public final class TimerScheduler {
                 "Background Timer Status",
                 NotificationManager.IMPORTANCE_LOW
         );
-        statusChannel.setDescription("Keeps your water reminder schedule active in the background");
+        statusChannel.setDescription("Keeps your hydration reminder schedule active in the background");
         statusChannel.setShowBadge(false);
         statusChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         statusChannel.enableVibration(false);
@@ -66,9 +66,11 @@ public final class TimerScheduler {
     }
 
     public static void scheduleAlarm(Context context, long triggerAtMs) {
+        if (triggerAtMs <= 0L) return;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
-        PendingIntent pi = getAlarmPendingIntent(context);
+        PendingIntent pi = getAlarmPendingIntent(context, PendingIntent.FLAG_UPDATE_CURRENT);
+        if (pi == null) return;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (am.canScheduleExactAlarms()) {
@@ -86,23 +88,29 @@ public final class TimerScheduler {
 
     public static void cancelAlarm(Context context) {
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
-        am.cancel(getAlarmPendingIntent(context));
+        PendingIntent pi = getAlarmPendingIntent(context, PendingIntent.FLAG_NO_CREATE);
+        if (pi != null) {
+            if (am != null) {
+                am.cancel(pi);
+            }
+            pi.cancel();
+        }
     }
 
-    private static PendingIntent getAlarmPendingIntent(Context context) {
+    private static PendingIntent getAlarmPendingIntent(Context context, int baseFlags) {
         Intent intent = new Intent(context, ReminderReceiver.class);
         intent.setAction(ACTION_TRIGGER_ALARM);
         return PendingIntent.getBroadcast(
                 context,
                 100,
                 intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                baseFlags | PendingIntent.FLAG_IMMUTABLE
         );
     }
 
     public static void startOrUpdateService(Context context, TimerPrefs.State state) {
-        if (TimerPrefs.STATUS_RUNNING.equals(state.status) || TimerPrefs.STATUS_QUIET.equals(state.status)) {
+        if ((TimerPrefs.STATUS_RUNNING.equals(state.status) || TimerPrefs.STATUS_QUIET.equals(state.status))
+                && state.endTimeMs > 0L) {
             scheduleAlarm(context, state.endTimeMs);
             Intent serviceIntent = new Intent(context, WaterTimerService.class);
             try {
@@ -148,12 +156,14 @@ public final class TimerScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String timeLabel = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(state.endTimeMs));
         boolean isQuiet = TimerPrefs.STATUS_QUIET.equals(state.status);
-        String title = isQuiet ? "Quiet hours active" : "Water Reminder running";
-        String text = isQuiet
-                ? "Night mode • Resumes at " + timeLabel
-                : "Next hydration reminder at " + timeLabel;
+        String timeLabel = state.endTimeMs > 0L
+                ? DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(state.endTimeMs))
+                : "";
+        String title = isQuiet ? "Quiet hours active" : "Sip Timer running";
+        String text = timeLabel.isEmpty()
+                ? "Hydration schedule active"
+                : (isQuiet ? "Night mode • Resumes at " + timeLabel : "Next hydration reminder at " + timeLabel);
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(context, STATUS_CHANNEL_ID)
@@ -168,6 +178,9 @@ public final class TimerScheduler {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(new Notification.Action.Builder(null, "Pause", pausePi).build());
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             builder.setPriority(Notification.PRIORITY_LOW);
         }
@@ -238,7 +251,11 @@ public final class TimerScheduler {
                     .build();
             vibrator.vibrate(VibrationEffect.createWaveform(FOUR_PULSE_PATTERN, -1), attrs);
         } else {
-            vibrator.vibrate(FOUR_PULSE_PATTERN, -1);
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            vibrator.vibrate(FOUR_PULSE_PATTERN, -1, attrs);
         }
     }
 

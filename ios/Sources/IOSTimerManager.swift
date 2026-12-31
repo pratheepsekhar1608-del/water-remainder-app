@@ -9,40 +9,102 @@ final class IOSTimerManager {
     struct TimerState: Codable {
         var status: String
         var endTimeMs: Double
+        var remainingMs: Double
         var intervalMs: Double
         var quietTotalMs: Double
         var activeHoursEnabled: Bool
         var activeStart: String
         var activeEnd: String
         var ringtone: String
+
+        init(
+            status: String,
+            endTimeMs: Double,
+            remainingMs: Double = 0,
+            intervalMs: Double,
+            quietTotalMs: Double,
+            activeHoursEnabled: Bool,
+            activeStart: String,
+            activeEnd: String,
+            ringtone: String
+        ) {
+            self.status = status
+            self.endTimeMs = endTimeMs
+            self.remainingMs = remainingMs
+            self.intervalMs = intervalMs
+            self.quietTotalMs = quietTotalMs
+            self.activeHoursEnabled = activeHoursEnabled
+            self.activeStart = activeStart
+            self.activeEnd = activeEnd
+            self.ringtone = ringtone
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+            endTimeMs = try c.decodeIfPresent(Double.self, forKey: .endTimeMs) ?? 0
+            remainingMs = try c.decodeIfPresent(Double.self, forKey: .remainingMs) ?? 0
+            intervalMs = try c.decodeIfPresent(Double.self, forKey: .intervalMs) ?? (15 * 60_000)
+            quietTotalMs = try c.decodeIfPresent(Double.self, forKey: .quietTotalMs) ?? (12 * 3600_000)
+            activeHoursEnabled = try c.decodeIfPresent(Bool.self, forKey: .activeHoursEnabled) ?? true
+            activeStart = try c.decodeIfPresent(String.self, forKey: .activeStart) ?? "08:00"
+            activeEnd = try c.decodeIfPresent(String.self, forKey: .activeEnd) ?? "20:00"
+            ringtone = try c.decodeIfPresent(String.self, forKey: .ringtone) ?? "gentle-chime"
+        }
     }
 
     private let defaultsKey = "hydra_ios_timer_state"
-    private let notificationPrefix = "hydra-rem-"
+    private let slotPrefix = "hydra-slot-"
+    private let immediateId = "hydra-rem-immediate"
+    private let stateQueue = DispatchQueue(label: "com.hydra.waterreminder.iosstate")
+    private var scheduleGeneration: UInt64 = 0
     private var hapticWorkItems: [DispatchWorkItem] = []
 
     private init() {}
 
     func loadState() -> TimerState {
-        if let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let decoded = try? JSONDecoder().decode(TimerState.self, from: data) {
-            return advanceIfElapsed(decoded)
+        var didAdvance = false
+        let result: TimerState = stateQueue.sync {
+            if let data = UserDefaults.standard.data(forKey: defaultsKey),
+               let decoded = try? JSONDecoder().decode(TimerState.self, from: data) {
+                let normalized = advanceIfElapsed(decoded)
+                if normalized.status != decoded.status
+                    || normalized.endTimeMs != decoded.endTimeMs
+                    || normalized.quietTotalMs != decoded.quietTotalMs {
+                    saveStateLocked(normalized)
+                    didAdvance = true
+                }
+                return normalized
+            }
+            return TimerState(
+                status: "idle",
+                endTimeMs: 0,
+                remainingMs: 0,
+                intervalMs: 15 * 60_000,
+                quietTotalMs: 12 * 3600_000,
+                activeHoursEnabled: true,
+                activeStart: "08:00",
+                activeEnd: "20:00",
+                ringtone: "gentle-chime"
+            )
         }
-        return TimerState(
-            status: "idle",
-            endTimeMs: 0,
-            intervalMs: 15 * 60_000,
-            quietTotalMs: 12 * 3600_000,
-            activeHoursEnabled: true,
-            activeStart: "08:00",
-            activeEnd: "20:00",
-            ringtone: "gentle-chime"
-        )
+        if didAdvance {
+            rescheduleNotifications(for: result)
+        }
+        return result
     }
 
     func updateAndSchedule(_ incoming: TimerState) {
-        let normalized = advanceIfElapsed(incoming)
-        saveState(normalized)
+        let normalized: TimerState = stateQueue.sync {
+            var sanitized = incoming
+            sanitized.intervalMs = min(43_200_000.0, max(60_000.0, sanitized.intervalMs.isFinite ? sanitized.intervalMs : 15 * 60_000))
+            sanitized.endTimeMs = sanitized.endTimeMs.isFinite ? max(0, sanitized.endTimeMs) : 0
+            sanitized.remainingMs = sanitized.remainingMs.isFinite ? max(0, sanitized.remainingMs) : 0
+            sanitized.quietTotalMs = sanitized.quietTotalMs.isFinite ? max(60_000.0, sanitized.quietTotalMs) : 12 * 3600_000
+            let advanced = advanceIfElapsed(sanitized)
+            saveStateLocked(advanced)
+            return advanced
+        }
         rescheduleNotifications(for: normalized)
     }
 
@@ -56,21 +118,33 @@ final class IOSTimerManager {
     }
 
     func triggerFourPulseVibration() {
-        stopVibration()
-        let offsets = [0.0, 0.37, 0.74, 1.11]
-        for offset in offsets {
-            let item = DispatchWorkItem {
-                let generator = UIImpactFeedbackGenerator(style: .heavy)
-                generator.prepare()
-                generator.impactOccurred()
-                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        DispatchQueue.main.async {
+            self.stopVibrationLocked()
+            let offsets = [0.0, 0.37, 0.74, 1.11]
+            for offset in offsets {
+                let item = DispatchWorkItem {
+                    let generator = UIImpactFeedbackGenerator(style: .heavy)
+                    generator.prepare()
+                    generator.impactOccurred()
+                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                }
+                self.hapticWorkItems.append(item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + offset, execute: item)
             }
-            hapticWorkItems.append(item)
-            DispatchQueue.main.asyncAfter(deadline: .now() + offset, execute: item)
         }
     }
 
     func stopVibration() {
+        if Thread.isMainThread {
+            stopVibrationLocked()
+        } else {
+            DispatchQueue.main.async {
+                self.stopVibrationLocked()
+            }
+        }
+    }
+
+    private func stopVibrationLocked() {
         hapticWorkItems.forEach { $0.cancel() }
         hapticWorkItems.removeAll()
     }
@@ -81,14 +155,14 @@ final class IOSTimerManager {
         content.body = body
         content.sound = UNNotificationSound(named: UNNotificationSoundName("\(ringtone).wav"))
         let request = UNNotificationRequest(
-            identifier: "\(notificationPrefix)immediate",
+            identifier: immediateId,
             content: content,
             trigger: nil
         )
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
-    private func saveState(_ state: TimerState) {
+    private func saveStateLocked(_ state: TimerState) {
         if let data = try? JSONEncoder().encode(state) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         }
@@ -101,54 +175,91 @@ final class IOSTimerManager {
         }
 
         let nowMs = Date().timeIntervalSince1970 * 1000.0
-        let interval = max(6_000.0, s.intervalMs)
+        let interval = min(43_200_000.0, max(60_000.0, s.intervalMs))
+
+        if s.status == "quiet" {
+            // Remain quiet until the scheduled wake-up time or until active hours are disabled.
+            if s.activeHoursEnabled && s.endTimeMs > nowMs {
+                return s
+            }
+            if !s.activeHoursEnabled {
+                s.status = "running"
+                s.endTimeMs = nowMs + interval
+                s.remainingMs = 0
+                return s
+            }
+            // Quiet window elapsed: advance on-grid from endTimeMs and re-check active hours.
+            var nextEnd = s.endTimeMs > 0 ? s.endTimeMs : nowMs
+            let elapsed = max(0, nowMs - nextEnd)
+            let steps = floor(elapsed / interval) + 1.0
+            nextEnd += steps * interval
+            if !isWithinActiveHours(s, timestampMs: nextEnd) {
+                let nextStart = nextActiveStartTimestamp(s, fromMs: nextEnd)
+                s.status = "quiet"
+                s.endTimeMs = nextStart
+                s.quietTotalMs = quietSpanMs(s, nextStartMs: nextStart)
+            } else {
+                s.status = "running"
+                s.endTimeMs = nextEnd
+            }
+            s.remainingMs = 0
+            return s
+        }
 
         if s.activeHoursEnabled && !isWithinActiveHours(s, timestampMs: nowMs) {
             let nextStart = nextActiveStartTimestamp(s, fromMs: nowMs)
             s.status = "quiet"
             s.endTimeMs = nextStart
             s.quietTotalMs = quietSpanMs(s, nextStartMs: nextStart)
-            return s
-        }
-
-        if s.status == "quiet" {
-            // Active hours started while backgrounded
-            s.status = "running"
-            s.endTimeMs = nowMs + interval
+            s.remainingMs = 0
             return s
         }
 
         if s.endTimeMs <= nowMs {
-            let elapsed = nowMs - s.endTimeMs
+            let base = s.endTimeMs > 0 ? s.endTimeMs : nowMs
+            let elapsed = nowMs - base
             let steps = floor(elapsed / interval) + 1.0
-            s.endTimeMs += steps * interval
+            s.endTimeMs = base + steps * interval
             if s.activeHoursEnabled && !isWithinActiveHours(s, timestampMs: s.endTimeMs) {
                 let nextStart = nextActiveStartTimestamp(s, fromMs: s.endTimeMs)
                 s.status = "quiet"
                 s.endTimeMs = nextStart
                 s.quietTotalMs = quietSpanMs(s, nextStartMs: nextStart)
             }
+            s.remainingMs = 0
         }
         return s
     }
 
     private func rescheduleNotifications(for state: TimerState) {
+        let generation: UInt64 = stateQueue.sync {
+            scheduleGeneration &+= 1
+            return scheduleGeneration
+        }
+
         let center = UNUserNotificationCenter.current()
         center.getPendingNotificationRequests { requests in
-            let ids = requests.map(\.identifier).filter { $0.hasPrefix(self.notificationPrefix) }
+            let isCurrent: Bool = self.stateQueue.sync { generation == self.scheduleGeneration }
+            guard isCurrent else { return }
+
+            let ids = requests.map(\.identifier).filter { $0.hasPrefix(self.slotPrefix) }
             center.removePendingNotificationRequests(withIdentifiers: ids)
 
             guard state.status == "running" || state.status == "quiet" else { return }
 
-            let interval = max(6_000.0, state.intervalMs)
+            let interval = min(43_200_000.0, max(60_000.0, state.intervalMs))
             var cursorMs = state.endTimeMs
             let nowMs = Date().timeIntervalSince1970 * 1000.0
             let formatter = DateFormatter()
             formatter.timeStyle = .short
+            let cal = Calendar.current
 
             var scheduled = 0
             var guardCount = 0
             while scheduled < 60 && guardCount < 400 {
+                let stillCurrent: Bool = self.stateQueue.sync { generation == self.scheduleGeneration }
+                guard stillCurrent else { return }
+
                 guardCount += 1
                 if cursorMs <= nowMs + 1000.0 {
                     cursorMs += interval
@@ -171,13 +282,13 @@ final class IOSTimerManager {
                 content.body = "Drink a glass of water. Next reminder at \(nextText)."
                 content.sound = UNNotificationSound(named: UNNotificationSoundName("\(state.ringtone).wav"))
 
-                let triggerDate = Calendar.current.dateComponents(
-                    [.year, .month, .day, .hour, .minute, .second],
+                let triggerDate = cal.dateComponents(
+                    [.timeZone, .year, .month, .day, .hour, .minute, .second],
                     from: Date(timeIntervalSince1970: cursorMs / 1000.0)
                 )
                 let trigger = UNCalendarNotificationTrigger(dateMatching: triggerDate, repeats: false)
                 let request = UNNotificationRequest(
-                    identifier: "\(self.notificationPrefix)\(scheduled)",
+                    identifier: "\(self.slotPrefix)\(scheduled)",
                     content: content,
                     trigger: trigger
                 )
@@ -211,7 +322,7 @@ final class IOSTimerManager {
         let sm = startMin % 60
 
         let fromDate = Date(timeIntervalSince1970: fromMs / 1000.0)
-        var cal = Calendar.current
+        let cal = Calendar.current
         var comps = cal.dateComponents([.year, .month, .day], from: fromDate)
         comps.hour = sh
         comps.minute = sm
@@ -219,7 +330,13 @@ final class IOSTimerManager {
 
         var candidate = cal.date(from: comps) ?? fromDate
         if candidate.timeIntervalSince1970 * 1000.0 <= fromMs {
-            candidate = cal.date(byAdding: .day, value: 1, to: candidate) ?? candidate
+            if let nextDay = cal.date(byAdding: .day, value: 1, to: fromDate) {
+                var nextComps = cal.dateComponents([.year, .month, .day], from: nextDay)
+                nextComps.hour = sh
+                nextComps.minute = sm
+                nextComps.second = 0
+                candidate = cal.date(from: nextComps) ?? candidate
+            }
         }
         return candidate.timeIntervalSince1970 * 1000.0
     }
@@ -238,7 +355,13 @@ final class IOSTimerManager {
 
         var prevEnd = cal.date(from: comps) ?? nextDate
         if prevEnd.timeIntervalSince1970 * 1000.0 >= nextStartMs {
-            prevEnd = cal.date(byAdding: .day, value: -1, to: prevEnd) ?? prevEnd
+            if let prevDay = cal.date(byAdding: .day, value: -1, to: nextDate) {
+                var prevComps = cal.dateComponents([.year, .month, .day], from: prevDay)
+                prevComps.hour = eh
+                prevComps.minute = em
+                prevComps.second = 0
+                prevEnd = cal.date(from: prevComps) ?? prevEnd
+            }
         }
         return max(60_000.0, nextStartMs - prevEnd.timeIntervalSince1970 * 1000.0)
     }
