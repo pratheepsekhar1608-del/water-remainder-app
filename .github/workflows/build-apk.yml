@@ -204,18 +204,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish downloadable v1.5 Release for all platforms
+      - name: Publish downloadable v1.6 Release for all platforms
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5
-          name: Water Reminder v1.5
+          tag_name: v1.6
+          name: Water Reminder v1.6
           body: |
-            ## Water Reminder v1.5 (All Platforms)
-            - **Windows:** `WaterReminder-Windows-Setup.exe` (installer) or `WaterReminder-Windows-Portable.exe` (run directly, no install needed)
-            - **macOS (Apple Silicon & Intel):** `WaterReminder-macOS.dmg`
-            - **Linux:** `WaterReminder-Linux.AppImage` (universal) or `WaterReminder-Linux.deb` (Ubuntu/Debian)
-            - **Android:** `WaterReminder.apk` (with native background service & lock-screen notifications)
-            - **iPhone:** `WaterReminder-iOS.ipa` (sideload via AltStore / SideStore / Sideloadly / Xcode, or add to Home Screen from Safari)
+            ## Water Reminder v1.6 (Audio Fix + All Platforms)
+            - **Fixed Android & Mobile Sound Playback:** Replaced `AudioTrack.MODE_STATIC` with wake-locked `MediaPlayer` `.wav` playback, boosted synthesized chime amplitude, added automatic audible stream selection (`USAGE_ALARM` / `USAGE_MEDIA`) + system ringtone fallback, and switched iOS playback to `.playback` session.
+            - **Windows / macOS / Linux / Android / iPhone:** Updated installers and mobile packages with louder, clearer chimes.
           files: release-assets/*
           make_latest: true
         env:

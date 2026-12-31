@@ -74,7 +74,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         TimerScheduler.startOrUpdateService(context, state);
 
         // Fire chime, 4-pulse vibration, and high-priority lock-screen notification
-        SoundSynthesizer.playRingtoneAsync(state.ringtone);
+        SoundSynthesizer.playRingtoneAsync(context, state.ringtone, true);
         TimerScheduler.vibrateFourPulse(context);
 
         String nextTimeText = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(nextEnd));

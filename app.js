@@ -161,27 +161,27 @@
     switch (id) {
       case 'water-drop': {
         // Two crisp upward pitch-sweep water droplets
-        playTone(ctx, { freq: 380, endFreq: 1120, start: now, duration: 0.14, type: 'sine', peak: 0.28 });
-        playTone(ctx, { freq: 520, endFreq: 1460, start: now + 0.22, duration: 0.13, type: 'sine', peak: 0.22 });
-        playTone(ctx, { freq: 780, endFreq: 1680, start: now + 0.44, duration: 0.12, type: 'sine', peak: 0.16 });
+        playTone(ctx, { freq: 380, endFreq: 1120, start: now, duration: 0.16, type: 'sine', peak: 0.58 });
+        playTone(ctx, { freq: 520, endFreq: 1460, start: now + 0.24, duration: 0.15, type: 'sine', peak: 0.48 });
+        playTone(ctx, { freq: 780, endFreq: 1680, start: now + 0.48, duration: 0.14, type: 'sine', peak: 0.4 });
         break;
       }
 
       case 'soft-bell': {
         // Bell fundamental + harmonic shimmer struck twice
-        [0, 0.52].forEach((offset) => {
-          playTone(ctx, { freq: 880, start: now + offset, duration: 0.55, type: 'sine', peak: 0.2 });
-          playTone(ctx, { freq: 1760, start: now + offset, duration: 0.38, type: 'sine', peak: 0.08 });
-          playTone(ctx, { freq: 2637, start: now + offset, duration: 0.25, type: 'triangle', peak: 0.04 });
+        [0, 0.56].forEach((offset) => {
+          playTone(ctx, { freq: 880, start: now + offset, duration: 0.6, type: 'sine', peak: 0.48 });
+          playTone(ctx, { freq: 1760, start: now + offset, duration: 0.4, type: 'sine', peak: 0.18 });
+          playTone(ctx, { freq: 2637, start: now + offset, duration: 0.28, type: 'triangle', peak: 0.1 });
         });
         break;
       }
 
       case 'classic-beep': {
         // Clean dual-tone reminder pulse
-        [0, 0.28].forEach((offset) => {
-          playTone(ctx, { freq: 880, start: now + offset, duration: 0.11, type: 'triangle', peak: 0.22 });
-          playTone(ctx, { freq: 1174.66, start: now + offset + 0.11, duration: 0.12, type: 'triangle', peak: 0.22 });
+        [0, 0.32, 0.64].forEach((offset) => {
+          playTone(ctx, { freq: 880, start: now + offset, duration: 0.13, type: 'triangle', peak: 0.48 });
+          playTone(ctx, { freq: 1174.66, start: now + offset + 0.13, duration: 0.14, type: 'triangle', peak: 0.48 });
         });
         break;
       }
@@ -193,10 +193,10 @@
         notes.forEach((freq, idx) => {
           playTone(ctx, {
             freq,
-            start: now + idx * 0.13,
-            duration: idx === notes.length - 1 ? 0.65 : 0.42,
+            start: now + idx * 0.14,
+            duration: idx === notes.length - 1 ? 0.72 : 0.46,
             type: 'sine',
-            peak: 0.18,
+            peak: 0.46,
           });
         });
         break;

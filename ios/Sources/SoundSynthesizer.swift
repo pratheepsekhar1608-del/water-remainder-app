@@ -19,10 +19,8 @@ final class SoundSynthesizer {
 
         for id in Self.allRingtones {
             let fileURL = soundsDir.appendingPathComponent("\(id).wav")
-            if !FileManager.default.fileExists(atPath: fileURL.path) {
-                let wav = buildWavData(ringtoneId: id)
-                try? wav.write(to: fileURL, options: .atomic)
-            }
+            let wav = buildWavData(ringtoneId: id)
+            try? wav.write(to: fileURL, options: .atomic)
         }
     }
 
@@ -30,9 +28,10 @@ final class SoundSynthesizer {
         let wav = buildWavData(ringtoneId: ringtoneId)
         DispatchQueue.main.async {
             do {
-                try AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+                try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
                 try AVAudioSession.sharedInstance().setActive(true)
                 self.player = try AVAudioPlayer(data: wav)
+                self.player?.volume = 1.0
                 self.player?.prepareToPlay()
                 self.player?.play()
             } catch {
@@ -42,34 +41,34 @@ final class SoundSynthesizer {
     }
 
     private func buildWavData(ringtoneId: String) -> Data {
-        let totalSec = 1.15
+        let totalSec = 1.4
         let count = Int(Double(Self.sampleRate) * totalSec)
         var buf = [Double](repeating: 0.0, count: count)
 
         switch ringtoneId {
         case "water-drop":
-            addSweep(&buf, startSec: 0.0, durSec: 0.14, f0: 380.0, f1: 1120.0, peak: 0.32)
-            addSweep(&buf, startSec: 0.22, durSec: 0.13, f0: 520.0, f1: 1460.0, peak: 0.25)
-            addSweep(&buf, startSec: 0.44, durSec: 0.12, f0: 780.0, f1: 1680.0, peak: 0.18)
+            addSweep(&buf, startSec: 0.0, durSec: 0.16, f0: 380.0, f1: 1120.0, peak: 0.78)
+            addSweep(&buf, startSec: 0.25, durSec: 0.15, f0: 520.0, f1: 1460.0, peak: 0.65)
+            addSweep(&buf, startSec: 0.50, durSec: 0.14, f0: 780.0, f1: 1680.0, peak: 0.55)
 
         case "soft-bell":
-            for offset in [0.0, 0.52] {
-                addTone(&buf, startSec: offset, durSec: 0.55, freq: 880.0, peak: 0.22, triangle: false)
-                addTone(&buf, startSec: offset, durSec: 0.38, freq: 1760.0, peak: 0.09, triangle: false)
-                addTone(&buf, startSec: offset, durSec: 0.25, freq: 2637.0, peak: 0.05, triangle: true)
+            for offset in [0.0, 0.58] {
+                addTone(&buf, startSec: offset, durSec: 0.62, freq: 880.0, peak: 0.62, triangle: false)
+                addTone(&buf, startSec: offset, durSec: 0.42, freq: 1760.0, peak: 0.22, triangle: false)
+                addTone(&buf, startSec: offset, durSec: 0.28, freq: 2637.0, peak: 0.12, triangle: true)
             }
 
         case "classic-beep":
-            for offset in [0.0, 0.28] {
-                addTone(&buf, startSec: offset, durSec: 0.11, freq: 880.0, peak: 0.22, triangle: true)
-                addTone(&buf, startSec: offset + 0.11, durSec: 0.12, freq: 1174.66, peak: 0.22, triangle: true)
+            for offset in [0.0, 0.34, 0.68] {
+                addTone(&buf, startSec: offset, durSec: 0.13, freq: 880.0, peak: 0.62, triangle: true)
+                addTone(&buf, startSec: offset + 0.13, durSec: 0.14, freq: 1174.66, peak: 0.62, triangle: true)
             }
 
         default:
             let notes = [523.25, 659.25, 783.99, 1046.50]
             for (idx, freq) in notes.enumerated() {
-                let dur = (idx == notes.count - 1) ? 0.65 : 0.42
-                addTone(&buf, startSec: Double(idx) * 0.13, durSec: dur, freq: freq, peak: 0.20, triangle: false)
+                let dur = (idx == notes.count - 1) ? 0.75 : 0.46
+                addTone(&buf, startSec: Double(idx) * 0.14, durSec: dur, freq: freq, peak: 0.58, triangle: false)
             }
         }
 

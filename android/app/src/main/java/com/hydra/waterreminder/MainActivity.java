@@ -189,7 +189,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void playRingtone(String ringtoneId) {
-            SoundSynthesizer.playRingtoneAsync(ringtoneId);
+            SoundSynthesizer.playRingtoneAsync(MainActivity.this, ringtoneId, false);
         }
 
         @JavascriptInterface
